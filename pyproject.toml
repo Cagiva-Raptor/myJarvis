@@ -98,7 +98,7 @@ desktop = [
     "python-multipart>=0.0.9",
     "faster-whisper>=1.0",
     # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
-    "av>=11,<19",
+    "av>=17.1.0,<19",
     # 1.24.x declares Python 3.10 support but publishes no cp310 wheels (#917).
     "onnxruntime<1.24; python_version < '3.11'",
     # 1.24+ dropped macOS x86_64 wheels (arm64-only from 1.24.0 on), leaving
@@ -175,7 +175,7 @@ dashboard = ["textual>=0.80"]
 speech = [
     "faster-whisper>=1.0",
     # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
-    "av>=11,<19",
+    "av>=17.1.0,<19",
     # Keep the pip-visible speech extra installable on supported Python 3.10.
     "onnxruntime<1.24; python_version < '3.11'",
     # Same Intel Mac floor as the desktop extra above.
