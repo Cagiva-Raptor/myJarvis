@@ -127,7 +127,7 @@ openhands = ["openhands-sdk>=1.0; python_version >= '3.12'"]
 # token_count, which the engine uses for token accounting.
 afm = ["apple-fm-sdk>=0.2.1; sys_platform == 'darwin'"]
 gpu-metrics = ["pynvml>=12.0"]
-energy-amd = ["amdsmi>=6.1"]
+energy-amd = ["amdsmi>=27.2.0"]
 # `zeus-ml[apple]` was the previous spelling and never worked: zeus-ml has no
 # `apple` extra, and its `zeus.device.soc` package (which wraps this library)
 # landed on master after the last zeus release, so no published zeus-ml
@@ -135,7 +135,7 @@ energy-amd = ["amdsmi>=6.1"]
 energy-apple = ["zeus-apple-silicon>=1.1.0; sys_platform == 'darwin'"]
 energy-all = [
     "pynvml>=12.0",
-    "amdsmi>=6.1",
+    "amdsmi>=27.2.0",
     "zeus-apple-silicon>=1.1.0; sys_platform == 'darwin'",
 ]
 orchestrator-training = ["torch>=2.0", "transformers>=4.40"]
