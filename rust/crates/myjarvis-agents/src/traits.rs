@@ -1,6 +1,6 @@
 //! OjAgent trait — interface for all agent implementations.
 
-use myjarvis_core::{AgentContext, AgentResult, myJarvisError};
+use myjarvis_core::{AgentContext, AgentResult, MyJarvisError};
 
 /// Core agent trait for all myJarvis agents.
 ///
@@ -16,5 +16,5 @@ pub trait OjAgent: Send + Sync {
         &self,
         input: &str,
         context: Option<&AgentContext>,
-    ) -> Result<AgentResult, myJarvisError>;
+    ) -> Result<AgentResult, MyJarvisError>;
 }

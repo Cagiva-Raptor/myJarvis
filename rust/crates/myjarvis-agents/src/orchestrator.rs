@@ -5,7 +5,7 @@
 use crate::loop_guard::LoopGuard;
 use crate::traits::OjAgent;
 use crate::utils::strip_think_tags;
-use myjarvis_core::{AgentContext, AgentResult, myJarvisError, Role, ToolResult};
+use myjarvis_core::{AgentContext, AgentResult, MyJarvisError, Role, ToolResult};
 use myjarvis_tools::executor::ToolExecutor;
 use rig::agent::AgentBuilder;
 use rig::completion::request::{Chat, CompletionModel};
@@ -54,7 +54,7 @@ impl<M: CompletionModel + 'static> OjAgent for OrchestratorAgent<M> {
         &self,
         input: &str,
         context: Option<&AgentContext>,
-    ) -> Result<AgentResult, myJarvisError> {
+    ) -> Result<AgentResult, MyJarvisError> {
         let history: Vec<rig::completion::message::Message> = context
             .map(|ctx| {
                 ctx.conversation
@@ -83,7 +83,7 @@ impl<M: CompletionModel + 'static> OjAgent for OrchestratorAgent<M> {
             .chat(input, history)
             .await
             .map_err(|e| {
-                myJarvisError::Agent(myjarvis_core::error::AgentError::Execution(
+                MyJarvisError::Agent(myjarvis_core::error::AgentError::Execution(
                     e.to_string(),
                 ))
             })?;

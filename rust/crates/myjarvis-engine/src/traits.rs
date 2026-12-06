@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::pin::Pin;
 use tokio_stream::Stream;
 
-pub type StreamItem = Result<String, myjarvis_core::myJarvisError>;
+pub type StreamItem = Result<String, myjarvis_core::MyJarvisError>;
 pub type TokenStream = Pin<Box<dyn Stream<Item = StreamItem> + Send>>;
 
 /// ABC for all inference engine backends.
@@ -22,7 +22,7 @@ pub trait InferenceEngine: Send + Sync {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<GenerateResult, myjarvis_core::myJarvisError>;
+    ) -> Result<GenerateResult, myjarvis_core::MyJarvisError>;
 
     async fn stream(
         &self,
@@ -31,9 +31,9 @@ pub trait InferenceEngine: Send + Sync {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<TokenStream, myjarvis_core::myJarvisError>;
+    ) -> Result<TokenStream, myjarvis_core::MyJarvisError>;
 
-    fn list_models(&self) -> Result<Vec<String>, myjarvis_core::myJarvisError>;
+    fn list_models(&self) -> Result<Vec<String>, myjarvis_core::MyJarvisError>;
 
     fn health(&self) -> bool;
 

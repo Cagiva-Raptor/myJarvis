@@ -131,9 +131,7 @@ class TestPidLiveness:
             pid_file = tmp_path / "server.pid"
             with (
                 patch("myjarvis.cli.daemon_cmd._PID_FILE", pid_file),
-                patch(
-                    "myjarvis.cli.daemon_cmd._STATE_FILE", tmp_path / "server.json"
-                ),
+                patch("myjarvis.cli.daemon_cmd._STATE_FILE", tmp_path / "server.json"),
             ):
                 _write_pid(proc.pid)
                 assert _read_pid() == proc.pid

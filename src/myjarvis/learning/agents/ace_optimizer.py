@@ -155,9 +155,7 @@ class ACEAgentOptimizer:
         if not HAS_ACE:
             return {
                 "status": "error",
-                "reason": (
-                    "ace not installed (pip install 'myjarvis[learning-ace]')"
-                ),
+                "reason": ("ace not installed (pip install 'myjarvis[learning-ace]')"),
             }
 
         samples = _traces_to_samples(traces)

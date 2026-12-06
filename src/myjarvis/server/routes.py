@@ -96,8 +96,7 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
         _is_caller_system_prompt(message) for message in system_messages
     )
     identity_already_applied = any(
-        message.metadata.get("myjarvis_identity_prompt")
-        for message in system_messages
+        message.metadata.get("myjarvis_identity_prompt") for message in system_messages
     )
 
     prompt = ""
@@ -196,7 +195,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     if m.content:
                         query_text = m.content
                     break
-            has_images = bool(getattr(last_user_msg, "images", None)) if last_user_msg else False
+            has_images = (
+                bool(getattr(last_user_msg, "images", None)) if last_user_msg else False
+            )
             if has_images:
                 query_text = ""
 

@@ -1,7 +1,7 @@
 //! OpenAI-compatible inference engine for vLLM, SGLang, LM Studio, etc.
 
 use crate::traits::{InferenceEngine, TokenStream};
-use myjarvis_core::error::{EngineError, myJarvisError};
+use myjarvis_core::error::{EngineError, MyJarvisError};
 use myjarvis_core::{GenerateResult, Message, ToolCall, Usage};
 use serde_json::Value;
 
@@ -104,7 +104,7 @@ impl InferenceEngine for OpenAICompatEngine {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<GenerateResult, myJarvisError> {
+    ) -> Result<GenerateResult, MyJarvisError> {
         let msg_dicts = crate::traits::messages_to_dicts(messages);
         let mut payload = serde_json::json!({
             "model": model,
@@ -133,7 +133,7 @@ impl InferenceEngine for OpenAICompatEngine {
             .json(&payload)
             .send()
             .map_err(|e| {
-                myJarvisError::Engine(EngineError::Connection(format!(
+                MyJarvisError::Engine(EngineError::Connection(format!(
                     "{} not reachable at {}: {}",
                     self.engine_name, self.host, e
                 )))
@@ -142,14 +142,14 @@ impl InferenceEngine for OpenAICompatEngine {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().unwrap_or_default();
-            return Err(myJarvisError::Engine(EngineError::Http(format!(
+            return Err(MyJarvisError::Engine(EngineError::Http(format!(
                 "{} returned {}: {}",
                 self.engine_name, status, body
             ))));
         }
 
         let data: Value = resp.json().map_err(|e| {
-            myJarvisError::Engine(EngineError::Deserialization(e.to_string()))
+            MyJarvisError::Engine(EngineError::Deserialization(e.to_string()))
         })?;
 
         let choice = &data["choices"][0];
@@ -208,7 +208,7 @@ impl InferenceEngine for OpenAICompatEngine {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<TokenStream, myJarvisError> {
+    ) -> Result<TokenStream, MyJarvisError> {
         let msg_dicts = crate::traits::messages_to_dicts(messages);
         let mut payload = serde_json::json!({
             "model": model,
@@ -228,7 +228,7 @@ impl InferenceEngine for OpenAICompatEngine {
             .timeout(self.timeout)
             .build()
             .map_err(|e| {
-                myJarvisError::Engine(EngineError::Connection(e.to_string()))
+                MyJarvisError::Engine(EngineError::Connection(e.to_string()))
             })?;
 
         let mut headers = reqwest::header::HeaderMap::new();
@@ -250,14 +250,14 @@ impl InferenceEngine for OpenAICompatEngine {
             .send()
             .await
             .map_err(|e| {
-                myJarvisError::Engine(EngineError::Connection(format!(
+                MyJarvisError::Engine(EngineError::Connection(format!(
                     "{} not reachable: {}",
                     self.engine_name, e
                 )))
             })?;
 
         if !resp.status().is_success() {
-            return Err(myJarvisError::Engine(EngineError::Http(format!(
+            return Err(MyJarvisError::Engine(EngineError::Http(format!(
                 "{} returned {}",
                 self.engine_name,
                 resp.status()
@@ -289,7 +289,7 @@ impl InferenceEngine for OpenAICompatEngine {
                     }
                     None
                 }
-                Err(e) => Some(Err(myJarvisError::Engine(EngineError::Streaming(
+                Err(e) => Some(Err(MyJarvisError::Engine(EngineError::Streaming(
                     e.to_string(),
                 )))),
             }
@@ -298,14 +298,14 @@ impl InferenceEngine for OpenAICompatEngine {
         Ok(Box::pin(token_stream))
     }
 
-    fn list_models(&self) -> Result<Vec<String>, myJarvisError> {
+    fn list_models(&self) -> Result<Vec<String>, MyJarvisError> {
         let resp = self
             .client
             .get(format!("{}/v1/models", self.host))
             .headers(self.build_headers())
             .send()
             .map_err(|_| {
-                myJarvisError::Engine(EngineError::Connection(format!(
+                MyJarvisError::Engine(EngineError::Connection(format!(
                     "{} not reachable",
                     self.engine_name
                 )))

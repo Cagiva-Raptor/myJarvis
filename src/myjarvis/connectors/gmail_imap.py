@@ -115,7 +115,6 @@ def _html_to_text(html: str) -> str:
     return _convert(html)
 
 
-
 def _parse_date(msg: email_lib.message.Message) -> datetime:
     """Parse the Date header, falling back to now."""
     date_str = msg.get("Date", "")
@@ -374,7 +373,7 @@ class GmailIMAPConnector(BaseConnector):
             raise
 
     def mark_read(self, uid: str) -> bool:
-        """Mark a single message (by IMAP UID) as read (\Seen flag)."""
+        r"""Mark a single message (by IMAP UID) as read (\Seen flag)."""
         try:
             imap = self._open_imap_rw()
         except (IMAP4.error, OSError, ValueError) as exc:
@@ -399,7 +398,9 @@ class GmailIMAPConnector(BaseConnector):
         if status != "OK" or not rows:
             return ""
         for row in rows:
-            text = row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
+            text = (
+                row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
+            )
             match = re.match(
                 r'\((?P<flags>[^)]*)\)\s+"[^"]*"\s+"?(?P<name>.*?)"?\s*$',
                 text,

@@ -4,7 +4,7 @@
 
 use crate::traits::OjAgent;
 use crate::utils::strip_think_tags;
-use myjarvis_core::{AgentContext, AgentResult, myJarvisError};
+use myjarvis_core::{AgentContext, AgentResult, MyJarvisError};
 use rig::agent::AgentBuilder;
 use rig::completion::request::{Chat, CompletionModel};
 use std::collections::HashMap;
@@ -38,7 +38,7 @@ impl<M: CompletionModel + 'static> OjAgent for SimpleAgent<M> {
         &self,
         input: &str,
         context: Option<&AgentContext>,
-    ) -> Result<AgentResult, myJarvisError> {
+    ) -> Result<AgentResult, MyJarvisError> {
         let history: Vec<rig::completion::message::Message> = context
             .map(|ctx| {
                 ctx.conversation
@@ -62,7 +62,7 @@ impl<M: CompletionModel + 'static> OjAgent for SimpleAgent<M> {
             .chat(input, history)
             .await
             .map_err(|e| {
-                myJarvisError::Agent(myjarvis_core::error::AgentError::Execution(
+                MyJarvisError::Agent(myjarvis_core::error::AgentError::Execution(
                     e.to_string(),
                 ))
             })?;

@@ -1,6 +1,6 @@
 //! TelemetryStore — SQLite persistence for telemetry records.
 
-use myjarvis_core::{myJarvisError, TelemetryRecord};
+use myjarvis_core::{MyJarvisError, TelemetryRecord};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -11,15 +11,15 @@ pub struct TelemetryStore {
 }
 
 impl TelemetryStore {
-    pub fn new(db_path: &Path) -> Result<Self, myJarvisError> {
+    pub fn new(db_path: &Path) -> Result<Self, MyJarvisError> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(e))
+                MyJarvisError::Io(std::io::Error::other(e))
             })?;
         }
 
         let conn = Connection::open(db_path).map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
@@ -50,7 +50,7 @@ impl TelemetryStore {
             )",
         )
         .map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
@@ -61,11 +61,11 @@ impl TelemetryStore {
         })
     }
 
-    pub fn in_memory() -> Result<Self, myJarvisError> {
+    pub fn in_memory() -> Result<Self, MyJarvisError> {
         Self::new(Path::new(":memory:"))
     }
 
-    pub fn record(&self, rec: &TelemetryRecord) -> Result<(), myJarvisError> {
+    pub fn record(&self, rec: &TelemetryRecord) -> Result<(), MyJarvisError> {
         let metadata_json = serde_json::to_string(&rec.metadata).unwrap_or_default();
         let conn = self.conn.lock();
         conn.execute(
@@ -100,29 +100,29 @@ impl TelemetryStore {
             ],
         )
         .map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
         Ok(())
     }
 
-    pub fn count(&self) -> Result<usize, myJarvisError> {
+    pub fn count(&self) -> Result<usize, MyJarvisError> {
         let conn = self.conn.lock();
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM telemetry", [], |row| row.get(0))
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?;
         Ok(count as usize)
     }
 
-    pub fn clear(&self) -> Result<(), myJarvisError> {
+    pub fn clear(&self) -> Result<(), MyJarvisError> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM telemetry", []).map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;

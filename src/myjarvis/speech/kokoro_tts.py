@@ -20,7 +20,7 @@ import sys
 import threading
 import types
 from collections import OrderedDict
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from myjarvis.core.registry import TTSRegistry
 from myjarvis.speech.tts import TTSBackend, TTSResult

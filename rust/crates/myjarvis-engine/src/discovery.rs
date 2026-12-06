@@ -4,7 +4,7 @@ use crate::traits::InferenceEngine;
 use crate::ollama::OllamaEngine;
 use crate::openai_compat::OpenAICompatEngine;
 use myjarvis_core::config::JarvisConfig;
-use myjarvis_core::myJarvisError;
+use myjarvis_core::MyJarvisError;
 
 /// Engine endpoint descriptor discovered at runtime.
 #[derive(Debug, Clone)]
@@ -63,7 +63,7 @@ pub fn discover_engines(config: &JarvisConfig) -> Vec<EngineInfo> {
 pub fn get_engine_static(
     config: &JarvisConfig,
     engine_key: Option<&str>,
-) -> Result<crate::engine_enum::Engine, myJarvisError> {
+) -> Result<crate::engine_enum::Engine, MyJarvisError> {
     use crate::engine_enum::Engine;
 
     let key = engine_key
@@ -102,7 +102,7 @@ pub fn get_engine_static(
         "apple_fm" => Ok(Engine::AppleFm(OpenAICompatEngine::apple_fm(
             &config.engine.apple_fm.host,
         ))),
-        other => Err(myJarvisError::Engine(
+        other => Err(MyJarvisError::Engine(
             myjarvis_core::error::EngineError::ModelNotFound(format!(
                 "Unknown engine: {other}"
             )),

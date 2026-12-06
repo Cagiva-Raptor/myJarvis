@@ -89,7 +89,7 @@ def _discover_persisted_imap_connectors() -> None:
     except Exception:
         return
     for path in files:
-        suffix = path.stem[len("imap_"):]
+        suffix = path.stem[len("imap_") :]
         if not suffix.isdigit():
             continue
         n = int(suffix)
@@ -514,7 +514,7 @@ def create_connectors_router():
             if k == "imap":
                 continue
             if k.startswith("imap_"):
-                suffix = k[len("imap_"):]
+                suffix = k[len("imap_") :]
                 if suffix.isdigit():
                     nums.append(int(suffix))
         next_num = max(nums) + 1

@@ -512,7 +512,12 @@ class DigestCollectTool(BaseTool):
                 sync_kwargs: Dict[str, Any] = {"since": since}
                 if unacted_only and source == "gmail":
                     sync_kwargs["query_extra"] = "is:unread"
-                elif unacted_only and source in {"gmail_imap", "gmail_imap_2", "outlook", "imap"}:
+                elif unacted_only and source in {
+                    "gmail_imap",
+                    "gmail_imap_2",
+                    "outlook",
+                    "imap",
+                }:
                     sync_kwargs["unseen_only"] = True
 
                 for d in connector.sync(**sync_kwargs):

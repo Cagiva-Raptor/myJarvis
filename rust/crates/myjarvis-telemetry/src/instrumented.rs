@@ -1,7 +1,7 @@
 //! InstrumentedEngine — wraps any InferenceEngine with telemetry recording.
 
 use crate::store::TelemetryStore;
-use myjarvis_core::error::myJarvisError;
+use myjarvis_core::error::MyJarvisError;
 use myjarvis_core::{GenerateResult, Message, TelemetryRecord};
 use myjarvis_engine::traits::{InferenceEngine, TokenStream};
 use serde_json::Value;
@@ -51,7 +51,7 @@ impl<E: InferenceEngine> InferenceEngine for InstrumentedEngine<E> {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<GenerateResult, myJarvisError> {
+    ) -> Result<GenerateResult, MyJarvisError> {
         let start = Instant::now();
         let result = self
             .inner
@@ -93,13 +93,13 @@ impl<E: InferenceEngine> InferenceEngine for InstrumentedEngine<E> {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<TokenStream, myJarvisError> {
+    ) -> Result<TokenStream, MyJarvisError> {
         self.inner
             .stream(messages, model, temperature, max_tokens, extra)
             .await
     }
 
-    fn list_models(&self) -> Result<Vec<String>, myJarvisError> {
+    fn list_models(&self) -> Result<Vec<String>, MyJarvisError> {
         self.inner.list_models()
     }
 

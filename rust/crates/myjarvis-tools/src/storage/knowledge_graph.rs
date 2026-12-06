@@ -1,7 +1,7 @@
 //! Knowledge graph memory — SQLite entity-relation store.
 
 use crate::storage::traits::MemoryBackend;
-use myjarvis_core::{myJarvisError, RetrievalResult};
+use myjarvis_core::{MyJarvisError, RetrievalResult};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -13,15 +13,15 @@ pub struct KnowledgeGraphMemory {
 }
 
 impl KnowledgeGraphMemory {
-    pub fn new(db_path: &Path) -> Result<Self, myJarvisError> {
+    pub fn new(db_path: &Path) -> Result<Self, MyJarvisError> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(e))
+                MyJarvisError::Io(std::io::Error::other(e))
             })?;
         }
 
         let conn = Connection::open(db_path).map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
@@ -46,7 +46,7 @@ impl KnowledgeGraphMemory {
             CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_id);",
         )
         .map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
@@ -56,7 +56,7 @@ impl KnowledgeGraphMemory {
         })
     }
 
-    pub fn in_memory() -> Result<Self, myJarvisError> {
+    pub fn in_memory() -> Result<Self, MyJarvisError> {
         Self::new(Path::new(":memory:"))
     }
 
@@ -65,7 +65,7 @@ impl KnowledgeGraphMemory {
         name: &str,
         entity_type: &str,
         properties: Option<&Value>,
-    ) -> Result<String, myJarvisError> {
+    ) -> Result<String, MyJarvisError> {
         let id = Uuid::new_v4().to_string();
         let props = properties
             .map(|p| serde_json::to_string(p).unwrap_or_default())
@@ -77,7 +77,7 @@ impl KnowledgeGraphMemory {
             rusqlite::params![id, name, entity_type, props],
         )
         .map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
@@ -91,7 +91,7 @@ impl KnowledgeGraphMemory {
         target_id: &str,
         relation_type: &str,
         properties: Option<&Value>,
-    ) -> Result<String, myJarvisError> {
+    ) -> Result<String, MyJarvisError> {
         let id = Uuid::new_v4().to_string();
         let props = properties
             .map(|p| serde_json::to_string(p).unwrap_or_default())
@@ -104,7 +104,7 @@ impl KnowledgeGraphMemory {
             rusqlite::params![id, source_id, target_id, relation_type, props],
         )
         .map_err(|e| {
-            myJarvisError::Io(std::io::Error::other(
+            MyJarvisError::Io(std::io::Error::other(
                 e.to_string(),
             ))
         })?;
@@ -112,7 +112,7 @@ impl KnowledgeGraphMemory {
         Ok(id)
     }
 
-    pub fn neighbors(&self, entity_id: &str) -> Result<Vec<(String, String, String)>, myJarvisError> {
+    pub fn neighbors(&self, entity_id: &str) -> Result<Vec<(String, String, String)>, MyJarvisError> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
@@ -125,7 +125,7 @@ impl KnowledgeGraphMemory {
                  WHERE r.target_id = ?1",
             )
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?;
@@ -139,7 +139,7 @@ impl KnowledgeGraphMemory {
                 ))
             })
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?
@@ -160,7 +160,7 @@ impl MemoryBackend for KnowledgeGraphMemory {
         content: &str,
         source: &str,
         metadata: Option<&Value>,
-    ) -> Result<String, myJarvisError> {
+    ) -> Result<String, MyJarvisError> {
         self.add_entity(content, source, metadata)
     }
 
@@ -168,7 +168,7 @@ impl MemoryBackend for KnowledgeGraphMemory {
         &self,
         query: &str,
         top_k: usize,
-    ) -> Result<Vec<RetrievalResult>, myJarvisError> {
+    ) -> Result<Vec<RetrievalResult>, MyJarvisError> {
         let conn = self.conn.lock();
         let pattern = format!("%{query}%");
         let mut stmt = conn
@@ -177,7 +177,7 @@ impl MemoryBackend for KnowledgeGraphMemory {
                  FROM entities WHERE name LIKE ?1 LIMIT ?2",
             )
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?;
@@ -196,7 +196,7 @@ impl MemoryBackend for KnowledgeGraphMemory {
                 })
             })
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?
@@ -206,7 +206,7 @@ impl MemoryBackend for KnowledgeGraphMemory {
         Ok(results)
     }
 
-    fn delete(&self, doc_id: &str) -> Result<bool, myJarvisError> {
+    fn delete(&self, doc_id: &str) -> Result<bool, MyJarvisError> {
         let conn = self.conn.lock();
         let changes = conn
             .execute(
@@ -214,30 +214,30 @@ impl MemoryBackend for KnowledgeGraphMemory {
                 rusqlite::params![doc_id],
             )
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?;
         Ok(changes > 0)
     }
 
-    fn clear(&self) -> Result<(), myJarvisError> {
+    fn clear(&self) -> Result<(), MyJarvisError> {
         let conn = self.conn.lock();
         conn.execute_batch("DELETE FROM relations; DELETE FROM entities;")
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?;
         Ok(())
     }
 
-    fn count(&self) -> Result<usize, myJarvisError> {
+    fn count(&self) -> Result<usize, MyJarvisError> {
         let conn = self.conn.lock();
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM entities", [], |row| row.get(0))
             .map_err(|e| {
-                myJarvisError::Io(std::io::Error::other(
+                MyJarvisError::Io(std::io::Error::other(
                     e.to_string(),
                 ))
             })?;

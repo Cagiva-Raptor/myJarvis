@@ -6,7 +6,7 @@
 use crate::loop_guard::LoopGuard;
 use crate::traits::OjAgent;
 use crate::utils::strip_think_tags;
-use myjarvis_core::{AgentContext, AgentResult, myJarvisError, ToolResult};
+use myjarvis_core::{AgentContext, AgentResult, MyJarvisError, ToolResult};
 use myjarvis_tools::executor::ToolExecutor;
 use regex::Regex;
 use rig::agent::AgentBuilder;
@@ -95,7 +95,7 @@ impl<M: CompletionModel + 'static> OjAgent for NativeReActAgent<M> {
         &self,
         input: &str,
         context: Option<&AgentContext>,
-    ) -> Result<AgentResult, myJarvisError> {
+    ) -> Result<AgentResult, MyJarvisError> {
         let mut history: Vec<RigMessage> = context
             .map(|ctx| {
                 ctx.conversation
@@ -124,7 +124,7 @@ impl<M: CompletionModel + 'static> OjAgent for NativeReActAgent<M> {
                 .chat(&current_input, history.clone())
                 .await
                 .map_err(|e| {
-                    myJarvisError::Agent(myjarvis_core::error::AgentError::Execution(
+                    MyJarvisError::Agent(myjarvis_core::error::AgentError::Execution(
                         e.to_string(),
                     ))
                 })?;

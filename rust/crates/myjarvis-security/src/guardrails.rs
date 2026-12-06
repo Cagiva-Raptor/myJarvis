@@ -2,7 +2,7 @@
 
 use crate::scanner::{PIIScanner, SecretScanner};
 use crate::types::{RedactionMode, ScanResult};
-use myjarvis_core::error::myJarvisError;
+use myjarvis_core::error::MyJarvisError;
 use myjarvis_core::{EventBus, EventType, GenerateResult, Message};
 use myjarvis_engine::traits::{InferenceEngine, TokenStream};
 use serde_json::Value;
@@ -57,7 +57,7 @@ impl<E: InferenceEngine> GuardrailsEngine<E> {
         text: &str,
         result: &ScanResult,
         direction: &str,
-    ) -> Result<String, myJarvisError> {
+    ) -> Result<String, MyJarvisError> {
         let finding_dicts: Vec<Value> = result
             .findings
             .iter()
@@ -114,7 +114,7 @@ impl<E: InferenceEngine> GuardrailsEngine<E> {
                     );
                     bus.publish(EventType::SecurityBlock, data);
                 }
-                Err(myJarvisError::Security(
+                Err(MyJarvisError::Security(
                     myjarvis_core::error::SecurityError::Blocked(format!(
                         "Security scan blocked {}: {} finding(s) detected",
                         direction,
@@ -139,7 +139,7 @@ impl<E: InferenceEngine> InferenceEngine for GuardrailsEngine<E> {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<GenerateResult, myJarvisError> {
+    ) -> Result<GenerateResult, MyJarvisError> {
         if self.scan_input {
             for msg in messages {
                 if !msg.content.is_empty() {
@@ -173,13 +173,13 @@ impl<E: InferenceEngine> InferenceEngine for GuardrailsEngine<E> {
         temperature: f64,
         max_tokens: i64,
         extra: Option<&Value>,
-    ) -> Result<TokenStream, myJarvisError> {
+    ) -> Result<TokenStream, MyJarvisError> {
         self.engine
             .stream(messages, model, temperature, max_tokens, extra)
             .await
     }
 
-    fn list_models(&self) -> Result<Vec<String>, myJarvisError> {
+    fn list_models(&self) -> Result<Vec<String>, MyJarvisError> {
         self.engine.list_models()
     }
 
@@ -206,7 +206,7 @@ mod tests {
             _temperature: f64,
             _max_tokens: i64,
             _extra: Option<&Value>,
-        ) -> Result<GenerateResult, myJarvisError> {
+        ) -> Result<GenerateResult, MyJarvisError> {
             Ok(GenerateResult {
                 content: "Response with sk-test1234567890abcdefghij".into(),
                 model: model.into(),
@@ -220,10 +220,10 @@ mod tests {
             _temperature: f64,
             _max_tokens: i64,
             _extra: Option<&Value>,
-        ) -> Result<TokenStream, myJarvisError> {
+        ) -> Result<TokenStream, MyJarvisError> {
             Ok(Box::pin(futures::stream::empty()))
         }
-        fn list_models(&self) -> Result<Vec<String>, myJarvisError> {
+        fn list_models(&self) -> Result<Vec<String>, MyJarvisError> {
             Ok(vec!["mock-model".into()])
         }
         fn health(&self) -> bool {
@@ -262,6 +262,6 @@ mod tests {
         let err = guardrails
             .generate(&[Message::user("Hi")], "mock", 0.7, 100, None)
             .unwrap_err();
-        assert!(matches!(err, myJarvisError::Security(_)));
+        assert!(matches!(err, MyJarvisError::Security(_)));
     }
 }

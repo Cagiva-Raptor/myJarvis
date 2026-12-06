@@ -4,7 +4,7 @@ use thiserror::Error;
 
 /// Top-level error type for all myJarvis operations.
 #[derive(Error, Debug)]
-pub enum myJarvisError {
+pub enum MyJarvisError {
     #[error("Registry error: {0}")]
     Registry(#[from] RegistryError),
 
@@ -254,9 +254,9 @@ mod tests {
 
     #[test]
     fn test_error_from_registry() {
-        let e: myJarvisError =
+        let e: MyJarvisError =
             RegistryError::DuplicateKey("foo".into(), "ToolRegistry").into();
-        assert!(matches!(e, myJarvisError::Registry(_)));
+        assert!(matches!(e, MyJarvisError::Registry(_)));
     }
 
     #[test]

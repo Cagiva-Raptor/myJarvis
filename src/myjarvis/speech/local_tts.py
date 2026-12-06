@@ -58,16 +58,76 @@ MAX_TEXT_CHARS = 6000
 DUTCH = "nl"
 
 _DUTCH_WORDS = {
-    "de", "het", "een", "ik", "je", "jij", "niet", "van", "dat", "wat",
-    "hoe", "waarom", "voor", "met", "zijn", "kan", "kun", "mij", "mijn",
-    "wij", "jullie", "ook", "nog", "maar", "wel", "geen", "dit", "deze",
-    "heb", "hebt", "heeft", "graag", "even", "hier", "daar", "omdat",
-    "goed", "morgen", "vandaag", "als", "dan", "worden", "wordt", "bij",
+    "de",
+    "het",
+    "een",
+    "ik",
+    "je",
+    "jij",
+    "niet",
+    "van",
+    "dat",
+    "wat",
+    "hoe",
+    "waarom",
+    "voor",
+    "met",
+    "zijn",
+    "kan",
+    "kun",
+    "mij",
+    "mijn",
+    "wij",
+    "jullie",
+    "ook",
+    "nog",
+    "maar",
+    "wel",
+    "geen",
+    "dit",
+    "deze",
+    "heb",
+    "hebt",
+    "heeft",
+    "graag",
+    "even",
+    "hier",
+    "daar",
+    "omdat",
+    "goed",
+    "morgen",
+    "vandaag",
+    "als",
+    "dan",
+    "worden",
+    "wordt",
+    "bij",
 }
 _SPANISH_WORDS = {
-    "el", "los", "las", "una", "que", "por", "para", "con", "pero",
-    "como", "está", "estás", "muy", "también", "hay", "puedo", "quiero",
-    "gracias", "hola", "hoy", "mañana", "porque", "cuando", "donde",
+    "el",
+    "los",
+    "las",
+    "una",
+    "que",
+    "por",
+    "para",
+    "con",
+    "pero",
+    "como",
+    "está",
+    "estás",
+    "muy",
+    "también",
+    "hay",
+    "puedo",
+    "quiero",
+    "gracias",
+    "hola",
+    "hoy",
+    "mañana",
+    "porque",
+    "cuando",
+    "donde",
 }
 
 
@@ -88,7 +148,9 @@ def detect_language(text: str) -> str:
     spanish = sum(1 for word in words if word in _SPANISH_WORDS)
     # Dutch-only digraphs are a strong tell ("ij", "aa", "oe", "uu", "sch").
     dutch += sum(
-        0.5 for word in words if any(pair in word for pair in ("ij", "aa", "oe", "uu", "sch"))
+        0.5
+        for word in words
+        if any(pair in word for pair in ("ij", "aa", "oe", "uu", "sch"))
     )
     if dutch >= 2 and dutch > spanish:
         return DUTCH
@@ -104,7 +166,9 @@ class _WorkerError(RuntimeError):
 class _Worker:
     """One long-lived Python worker speaking line-delimited JSON."""
 
-    def __init__(self, name: str, script: str, timeout: float = REQUEST_TIMEOUT) -> None:
+    def __init__(
+        self, name: str, script: str, timeout: float = REQUEST_TIMEOUT
+    ) -> None:
         self.name = name
         self._script = _WORKERS_DIR / script
         self._timeout = timeout
@@ -125,7 +189,9 @@ class _Worker:
         if self._proc is not None and self._proc.poll() is None:
             return
         if not self.healthy():
-            raise _WorkerError(f"{self.name} worker unavailable (python: {self.python})")
+            raise _WorkerError(
+                f"{self.name} worker unavailable (python: {self.python})"
+            )
         logger.info("Starting %s TTS worker: %s", self.name, self.python)
         # Model loading and generation progress go to a log next to the other
         # temp files, so a broken engine can be diagnosed without a terminal.
@@ -160,7 +226,9 @@ class _Worker:
         try:
             return json.loads(line)
         except json.JSONDecodeError as exc:
-            raise _WorkerError(f"{self.name} worker sent invalid JSON: {line[:200]}") from exc
+            raise _WorkerError(
+                f"{self.name} worker sent invalid JSON: {line[:200]}"
+            ) from exc
 
     def request(self, payload: Dict[str, object], timeout: float) -> Dict[str, object]:
         # Never queue behind a stuck worker: the caller gets a clean error and
@@ -224,7 +292,9 @@ class LocalLanguageTTSBackend(TTSBackend):
     backend_id = "local"
 
     def __init__(self) -> None:
-        self._supertonic = _Worker("supertonic", "supertonic_worker.py", timeout=REQUEST_TIMEOUT)
+        self._supertonic = _Worker(
+            "supertonic", "supertonic_worker.py", timeout=REQUEST_TIMEOUT
+        )
 
     def synthesize(
         self,

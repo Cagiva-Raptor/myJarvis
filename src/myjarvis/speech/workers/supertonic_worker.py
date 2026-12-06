@@ -69,7 +69,14 @@ def main() -> None:
     # paying for the style lookup.
     style_for(DEFAULT_VOICE)
 
-    _send({"ready": True, "voices": list(VOICES), "sample_rate": SAMPLE_RATE, "device": "cpu"})
+    _send(
+        {
+            "ready": True,
+            "voices": list(VOICES),
+            "sample_rate": SAMPLE_RATE,
+            "device": "cpu",
+        }
+    )
 
     for line in sys.stdin:
         line = line.strip()

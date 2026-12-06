@@ -39,7 +39,7 @@ impl AgentEnum {
         &self,
         input: &str,
         context: Option<&myjarvis_core::AgentContext>,
-    ) -> Result<myjarvis_core::AgentResult, myjarvis_core::myJarvisError> {
+    ) -> Result<myjarvis_core::AgentResult, myjarvis_core::MyJarvisError> {
         match self {
             AgentEnum::Simple(a) => a.run(input, context).await,
             AgentEnum::Orchestrator(a) => a.run(input, context).await,

@@ -1,7 +1,7 @@
 //! Calculator tool — evaluate mathematical expressions.
 
 use crate::traits::BaseTool;
-use myjarvis_core::{myJarvisError, ToolResult, ToolSpec};
+use myjarvis_core::{MyJarvisError, ToolResult, ToolSpec};
 use once_cell::sync::Lazy;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ impl BaseTool for CalculatorTool {
         &SPEC
     }
 
-    fn execute(&self, params: &Value) -> Result<ToolResult, myJarvisError> {
+    fn execute(&self, params: &Value) -> Result<ToolResult, MyJarvisError> {
         let expression = params["expression"]
             .as_str()
             .unwrap_or("");

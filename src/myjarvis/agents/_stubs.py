@@ -263,7 +263,11 @@ class BaseAgent(ABC):
         # Vision: attach images from context metadata so the engine forwards
         # them to a vision-capable model.
         if context is not None:
-            images = context.metadata.get("images") if isinstance(context.metadata, dict) else None
+            images = (
+                context.metadata.get("images")
+                if isinstance(context.metadata, dict)
+                else None
+            )
             if images:
                 user_msg.images = list(images)
         messages.append(user_msg)

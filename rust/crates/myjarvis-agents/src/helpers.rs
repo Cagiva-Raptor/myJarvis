@@ -40,7 +40,7 @@ impl<E: InferenceEngine> AgentHelpers<E> {
         &self,
         messages: &[Message],
         extra: Option<&serde_json::Value>,
-    ) -> Result<GenerateResult, myjarvis_core::myJarvisError> {
+    ) -> Result<GenerateResult, myjarvis_core::MyJarvisError> {
         self.engine.generate(messages, &self.model, self.temperature, self.max_tokens, extra)
     }
 

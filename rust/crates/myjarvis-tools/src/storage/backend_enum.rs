@@ -7,7 +7,7 @@ use super::hybrid::HybridMemory;
 use super::knowledge_graph::KnowledgeGraphMemory;
 use super::sqlite::SQLiteMemory;
 use super::traits::MemoryBackend;
-use myjarvis_core::{myJarvisError, RetrievalResult};
+use myjarvis_core::{MyJarvisError, RetrievalResult};
 use serde_json::Value;
 
 /// Closed enum of all supported memory/storage backends.
@@ -43,7 +43,7 @@ impl MemoryBackend for MemoryBackendEnum {
         content: &str,
         source: &str,
         metadata: Option<&Value>,
-    ) -> Result<String, myJarvisError> {
+    ) -> Result<String, MyJarvisError> {
         delegate_memory!(self, store, content, source, metadata)
     }
 
@@ -51,19 +51,19 @@ impl MemoryBackend for MemoryBackendEnum {
         &self,
         query: &str,
         top_k: usize,
-    ) -> Result<Vec<RetrievalResult>, myJarvisError> {
+    ) -> Result<Vec<RetrievalResult>, MyJarvisError> {
         delegate_memory!(self, retrieve, query, top_k)
     }
 
-    fn delete(&self, doc_id: &str) -> Result<bool, myJarvisError> {
+    fn delete(&self, doc_id: &str) -> Result<bool, MyJarvisError> {
         delegate_memory!(self, delete, doc_id)
     }
 
-    fn clear(&self) -> Result<(), myJarvisError> {
+    fn clear(&self) -> Result<(), MyJarvisError> {
         delegate_memory!(self, clear)
     }
 
-    fn count(&self) -> Result<usize, myJarvisError> {
+    fn count(&self) -> Result<usize, MyJarvisError> {
         delegate_memory!(self, count)
     }
 }

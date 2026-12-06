@@ -53,7 +53,7 @@ impl BaseTool for BuiltinTool {
     fn spec(&self) -> &ToolSpec {
         delegate_tool!(self, spec)
     }
-    fn execute(&self, params: &Value) -> Result<ToolResult, myjarvis_core::myJarvisError> {
+    fn execute(&self, params: &Value) -> Result<ToolResult, myjarvis_core::MyJarvisError> {
         delegate_tool!(self, execute, params)
     }
 }

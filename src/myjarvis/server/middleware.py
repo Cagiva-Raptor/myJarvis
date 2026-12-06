@@ -74,10 +74,10 @@ SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
-      "Content-Security-Policy": (
-    "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-    "media-src 'self' blob:; "
-    "font-src 'self' data:; "
-    "img-src 'self' data: blob:"
-  ),
+    "Content-Security-Policy": (
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "media-src 'self' blob:; "
+        "font-src 'self' data:; "
+        "img-src 'self' data: blob:"
+    ),
 }

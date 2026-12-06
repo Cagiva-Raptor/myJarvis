@@ -20,11 +20,10 @@ class LoopGuardConfig:
     poll_tool_budget: int = 5  # max calls to same polling tool
     max_context_messages: int = 100  # context overflow threshold
     warn_before_block: bool = True  # warn on first cycle, block on second
-    polling_tools: frozenset = field(default_factory=frozenset)  # tools exempt from identical-call blocking
+    polling_tools: frozenset = field(
+        default_factory=frozenset
+    )  # tools exempt from identical-call blocking
     polling_tool_budget: int = 50  # relaxed budget for polling/data-fetch tools
-
-
-
 
 
 @dataclass(slots=True)
@@ -111,9 +110,7 @@ class LoopGuard:
         detection to prevent true infinite loops.
         """
         # Per-tool budget
-        self._per_tool_counts[tool_name] = (
-            self._per_tool_counts.get(tool_name, 0) + 1
-        )
+        self._per_tool_counts[tool_name] = self._per_tool_counts.get(tool_name, 0) + 1
         if self._per_tool_counts[tool_name] > self._config.polling_tool_budget:
             self._emit_triggered("poll_budget", tool_name)
             return LoopVerdict(

@@ -1308,7 +1308,9 @@ async def translate_message(body: TranslateRequest, request: Request):
         raise
     except Exception as exc:
         logger.exception("Translation failed")
-        raise HTTPException(status_code=500, detail=f"Translation failed: {exc}") from exc
+        raise HTTPException(
+            status_code=500, detail=f"Translation failed: {exc}"
+        ) from exc
 
     translated = translated.strip()
     if not translated:

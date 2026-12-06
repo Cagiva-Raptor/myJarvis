@@ -1,6 +1,6 @@
 //! MemoryBackend trait for all storage backends.
 
-use myjarvis_core::{myJarvisError, RetrievalResult};
+use myjarvis_core::{MyJarvisError, RetrievalResult};
 use serde_json::Value;
 
 pub trait MemoryBackend: Send + Sync {
@@ -10,13 +10,13 @@ pub trait MemoryBackend: Send + Sync {
         content: &str,
         source: &str,
         metadata: Option<&Value>,
-    ) -> Result<String, myJarvisError>;
+    ) -> Result<String, MyJarvisError>;
     fn retrieve(
         &self,
         query: &str,
         top_k: usize,
-    ) -> Result<Vec<RetrievalResult>, myJarvisError>;
-    fn delete(&self, doc_id: &str) -> Result<bool, myJarvisError>;
-    fn clear(&self) -> Result<(), myJarvisError>;
-    fn count(&self) -> Result<usize, myJarvisError>;
+    ) -> Result<Vec<RetrievalResult>, MyJarvisError>;
+    fn delete(&self, doc_id: &str) -> Result<bool, MyJarvisError>;
+    fn clear(&self) -> Result<(), MyJarvisError>;
+    fn count(&self) -> Result<usize, MyJarvisError>;
 }

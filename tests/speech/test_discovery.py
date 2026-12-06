@@ -59,15 +59,25 @@ def test_auto_discovery_skips_unhealthy_backend() -> None:
     healthy = MagicMock(backend_id="openai")
     healthy.health.return_value = True
 
+    def _create(key, cfg):
+        if key == "faster-whisper":
+            return unhealthy
+        if key == "whisper-cpp":
+            return None
+        if key == "openai":
+            return healthy
+        return None
+
     with patch(
         "myjarvis.speech._discovery._create_backend",
-        side_effect=[unhealthy, healthy],
+        side_effect=_create,
     ) as create:
         result = get_speech_backend(config)
 
     assert result is healthy
     assert create.call_args_list == [
         call("faster-whisper", config),
+        call("whisper-cpp", config),
         call("openai", config),
     ]
 

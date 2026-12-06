@@ -1,6 +1,6 @@
 //! Learning trait definitions.
 
-use myjarvis_core::{myJarvisError, RoutingContext};
+use myjarvis_core::{MyJarvisError, RoutingContext};
 use myjarvis_traces::TraceStore;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -14,5 +14,5 @@ pub trait LearningPolicy: Send + Sync {
     fn update(
         &self,
         trace_store: &TraceStore,
-    ) -> Result<HashMap<String, Value>, myJarvisError>;
+    ) -> Result<HashMap<String, Value>, MyJarvisError>;
 }

@@ -107,8 +107,12 @@ class TestKnowledgeSearchTool:
         assert result.success is False
         assert "No query provided" in result.content
 
-    def test_no_store(self):
+    def test_no_store(self, monkeypatch):
         """Missing store returns success=False."""
+        monkeypatch.setattr(
+            "myjarvis.tools.knowledge_search.default_knowledge_store",
+            lambda: None,
+        )
         tool = KnowledgeSearchTool()
         result = tool.execute(query="kubernetes")
         assert result.success is False

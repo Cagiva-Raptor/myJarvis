@@ -51,7 +51,7 @@ impl TraceCollector {
         trace_id: &str,
         result: &str,
         outcome: Option<&str>,
-    ) -> Result<(), myjarvis_core::myJarvisError> {
+    ) -> Result<(), myjarvis_core::MyJarvisError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

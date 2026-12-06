@@ -34,7 +34,6 @@ _FFMPEG_CANDIDATES = (
 )
 
 
-
 def _resolve_ffmpeg() -> Optional[str]:
     """Find ffmpeg even when the server started without Homebrew on PATH."""
     override = os.environ.get("MYJARVIS_FFMPEG", "").strip()
@@ -85,7 +84,9 @@ class WhisperCppBackend(SpeechBackend):
         found = shutil.which("whisper-cli") or shutil.which("whisper-cpp")
         if found:
             return found
-        return next((path for path in _BINARY_CANDIDATES if os.access(path, os.X_OK)), None)
+        return next(
+            (path for path in _BINARY_CANDIDATES if os.access(path, os.X_OK)), None
+        )
 
     @staticmethod
     def _resolve_model(model_size: str) -> Optional[str]:
@@ -151,7 +152,9 @@ class WhisperCppBackend(SpeechBackend):
                     and unsure
                     and detected != self._preferred_language
                 ):
-                    retry_text, _, _ = self._run_once(wav_path, self._preferred_language)
+                    retry_text, _, _ = self._run_once(
+                        wav_path, self._preferred_language
+                    )
                     if retry_text.strip():
                         text = retry_text
                         detected = self._preferred_language

@@ -128,7 +128,7 @@ def test_synthesis_failure_falls_back_without_retrying_or_leaking_voice(monkeypa
         def print(self, message):
             pass
 
-    monkeypatch.setattr(TTSRegistry, "contains", lambda key: True)
+    monkeypatch.setattr(TTSRegistry, "contains", lambda key: key != "local")
     monkeypatch.setattr(TTSRegistry, "get", lambda key: lambda: Backend(key))
     monkeypatch.setattr(
         "myjarvis.speech.voice_io.play_wav",

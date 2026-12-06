@@ -1641,7 +1641,9 @@ class SpeechConfig:
     """Speech-to-text settings."""
 
     # "auto" prefers local backends (faster-whisper, whisper-cpp) over cloud.
-    backend: str = "auto"  # "auto", "faster-whisper", "whisper-cpp", "openai", "deepgram"
+    backend: str = (
+        "auto"  # "auto", "faster-whisper", "whisper-cpp", "openai", "deepgram"
+    )
     model: str = "base"  # Whisper model size: tiny, base, small, medium, large-v3
     language: str = ""  # Forced transcription language; empty = auto-detect
     # Language used for a second pass when auto-detection is unsure (short

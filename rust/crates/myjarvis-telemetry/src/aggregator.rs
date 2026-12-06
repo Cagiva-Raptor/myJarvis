@@ -1,7 +1,7 @@
 //! TelemetryAggregator — read-only SQL aggregation queries.
 
 use crate::store::TelemetryStore;
-use myjarvis_core::myJarvisError;
+use myjarvis_core::MyJarvisError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -17,7 +17,7 @@ pub struct AggregateStats {
 pub struct TelemetryAggregator;
 
 impl TelemetryAggregator {
-    pub fn stats(_store: &TelemetryStore) -> Result<AggregateStats, myJarvisError> {
+    pub fn stats(_store: &TelemetryStore) -> Result<AggregateStats, MyJarvisError> {
         Ok(AggregateStats::default())
     }
 }

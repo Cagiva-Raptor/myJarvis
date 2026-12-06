@@ -264,7 +264,5 @@ async def extract_files(
         if len(text) > _MAX_EXTRACT_CHARS:
             text = text[:_MAX_EXTRACT_CHARS]
             truncated = True
-        result.append(
-            ExtractedFile(filename=filename, text=text, truncated=truncated)
-        )
+        result.append(ExtractedFile(filename=filename, text=text, truncated=truncated))
     return ExtractResponse(files=result)
