@@ -39,7 +39,7 @@ dependencies = [
     # Process identity and descendant cleanup for the source-checkout GUI.
     "psutil>=5.9",
     "python-telegram-bot>=22.8",
-    "rich>=13",
+    "rich>=15.0.0",
     "tomli>=2.0; python_version < '3.11'",
     "tomlkit>=0.12",
     "websockets>=15.0.1",
