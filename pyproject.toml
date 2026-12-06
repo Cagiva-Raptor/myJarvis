@@ -64,7 +64,7 @@ inference-cloud = [
     "anthropic>=0.30",
 ]
 inference-google = [
-    "google-genai>=1.0",
+    "google-genai>=2.33.0",
 ]
 # Exact security pin covering the LiteLLM command-injection advisories.
 # Avoid 1.82.7/1.82.8, which were affected by the March supply-chain incident.
