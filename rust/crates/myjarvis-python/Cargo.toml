@@ -1,0 +1,32 @@
+[package]
+name = "myjarvis-python"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "myjarvis_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+myjarvis-core = { path = "../myjarvis-core" }
+myjarvis-engine = { path = "../myjarvis-engine" }
+myjarvis-security = { path = "../myjarvis-security" }
+myjarvis-tools = { path = "../myjarvis-tools" }
+myjarvis-agents = { path = "../myjarvis-agents" }
+myjarvis-traces = { path = "../myjarvis-traces" }
+myjarvis-telemetry = { path = "../myjarvis-telemetry" }
+myjarvis-learning = { path = "../myjarvis-learning" }
+myjarvis-mcp = { path = "../myjarvis-mcp" }
+myjarvis-sessions = { path = "../myjarvis-sessions" }
+myjarvis-workflow = { path = "../myjarvis-workflow" }
+myjarvis-skills = { path = "../myjarvis-skills" }
+myjarvis-recipes = { path = "../myjarvis-recipes" }
+myjarvis-templates = { path = "../myjarvis-templates" }
+myjarvis-a2a = { path = "../myjarvis-a2a" }
+myjarvis-scheduler = { path = "../myjarvis-scheduler" }
+pyo3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+once_cell = { workspace = true }
+parking_lot = { workspace = true }
