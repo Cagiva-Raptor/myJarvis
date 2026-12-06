@@ -284,6 +284,35 @@ fn resolve_bin(name: &str) -> String {
     name.to_string()
 }
 
+/// Resolve the path to the bundled myJarvis backend sidecar (pyinstaller
+/// binary) if it is installed beside the desktop executable. Returns None
+/// when running from a dev checkout without the sidecar, in which case the
+/// boot flow falls back to `uv run jarvis serve`.
+fn resolve_myjarvis_sidecar() -> Option<String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let triple = if cfg!(target_arch = "aarch64") && cfg!(target_os = "macos") {
+                "aarch64-apple-darwin"
+            } else if cfg!(target_arch = "x86_64") && cfg!(target_os = "macos") {
+                "x86_64-apple-darwin"
+            } else if cfg!(target_os = "windows") && cfg!(target_arch = "aarch64") {
+                "aarch64-pc-windows-msvc.exe"
+            } else if cfg!(target_os = "windows") {
+                "x86_64-pc-windows-msvc.exe"
+            } else if cfg!(target_arch = "aarch64") {
+                "aarch64-unknown-linux-gnu"
+            } else {
+                "x86_64-unknown-linux-gnu"
+            };
+            let sidecar = dir.join(format!("myJarvis-{}", triple));
+            if sidecar.is_file() {
+                return Some(sidecar.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Find the myJarvis project root (contains pyproject.toml).
 /// Checks MYJARVIS_ROOT env var, the checkout beside the executable,
 /// then walks up from the executable before probing common clone locations.
@@ -1500,78 +1529,71 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
     let root = project_root.as_ref().unwrap();
 
-    let cargo_bin = resolve_bin("cargo");
-    if !std::path::Path::new(&cargo_bin).exists() && cargo_bin == "cargo" {
-        let mut s = status.lock().await;
-        s.error = Some(format_missing_rust_toolchain());
-        return;
-    }
+    // When the bundled myJarvis backend sidecar is present, use it directly
+    // instead of `uv run jarvis serve`. This makes the backend process show
+    // up as `myJarvis` (not `python3.13`) in macOS permission dialogs such
+    // as Full Disk Access, and avoids requiring uv/Rust on the user's machine.
+    let sidecar_bin = resolve_myjarvis_sidecar();
+    let use_sidecar = sidecar_bin.is_some();
 
-    // Install dependencies automatically (handles fresh clones).
-    //
-    // Previously we ran `uv sync` with both stdout AND stderr piped to
-    // /dev/null and discarded the exit code (`let _ = …`). When `uv sync`
-    // failed — Windows path issues, network problems, lockfile conflicts —
-    // the user saw no error, the boot continued, `uv run jarvis serve`
-    // then ran in an under-provisioned venv, and the user waited the full
-    // 600s health-check window before getting "Jarvis server did not
-    // become healthy in time" with no actionable detail (issue #331).
-    //
-    // Now: capture stderr, check the exit status, surface a useful error
-    // to the user BEFORE the long server-start wait. The status detail
-    // message also indicates this can take a couple of minutes on first
-    // boot so users don't restart the app thinking it's stuck.
-    {
-        let mut s = status.lock().await;
-        s.detail = "Installing dependencies (uv sync — may take 1-2 min on first boot)...".into();
-    }
-    let mut sync_cmd = tokio::process::Command::new(&uv_bin);
-    sync_cmd
-        .args([
-            "sync",
-            "--extra",
-            "desktop",
-            "--extra",
-            "inference-cloud",
-            "--extra",
-            "inference-google",
-            // myjarvis_rust lives in a uv dependency group (not the published
-            // `desktop` extra) so pip installs from PyPI don't require it (#584).
-            "--group",
-            "desktop-native",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .current_dir(root);
-    // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
-    prepare_subprocess_for_appimage(&mut sync_cmd);
-    prepare_backend_python(&mut sync_cmd);
-    add_cargo_bin_to_path(&mut sync_cmd);
-    sync_cmd.kill_on_drop(true);
-    let sync_output = sync_cmd.output().await;
-    match sync_output {
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
+    if !use_sidecar {
+        let cargo_bin = resolve_bin("cargo");
+        if !std::path::Path::new(&cargo_bin).exists() && cargo_bin == "cargo" {
             let mut s = status.lock().await;
-            s.error = Some(format_uv_sync_failure(root, out.status.code(), &stderr));
+            s.error = Some(format_missing_rust_toolchain());
             return;
         }
-        Err(e) => {
+
+        // Install dependencies automatically (handles fresh clones).
+        {
             let mut s = status.lock().await;
-            s.error = Some(format_uv_sync_spawn_error(root, &uv_bin, &e.to_string()));
+            s.detail = "Installing dependencies (uv sync — may take 1-2 min on first boot)...".into();
+        }
+        let mut sync_cmd = tokio::process::Command::new(&uv_bin);
+        sync_cmd
+            .args([
+                "sync",
+                "--extra",
+                "desktop",
+                "--extra",
+                "inference-cloud",
+                "--extra",
+                "inference-google",
+                "--group",
+                "desktop-native",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .current_dir(root);
+        prepare_subprocess_for_appimage(&mut sync_cmd);
+        prepare_backend_python(&mut sync_cmd);
+        add_cargo_bin_to_path(&mut sync_cmd);
+        sync_cmd.kill_on_drop(true);
+        let sync_output = sync_cmd.output().await;
+        match sync_output {
+            Ok(out) if !out.status.success() => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let mut s = status.lock().await;
+                s.error = Some(format_uv_sync_failure(root, out.status.code(), &stderr));
+                return;
+            }
+            Err(e) => {
+                let mut s = status.lock().await;
+                s.error = Some(format_uv_sync_spawn_error(root, &uv_bin, &e.to_string()));
+                return;
+            }
+            Ok(_) => {} // success — fall through
+        }
+
+        {
+            let mut s = status.lock().await;
+            s.detail = "Verifying Rust extension (myjarvis_rust)...".into();
+        }
+        if let Err(err) = verify_myjarvis_rust_extension(root, &uv_bin).await {
+            let mut s = status.lock().await;
+            s.error = Some(err);
             return;
         }
-        Ok(_) => {} // success — fall through
-    }
-
-    {
-        let mut s = status.lock().await;
-        s.detail = "Verifying Rust extension (myjarvis_rust)...".into();
-    }
-    if let Err(err) = verify_myjarvis_rust_extension(root, &uv_bin).await {
-        let mut s = status.lock().await;
-        s.error = Some(err);
-        return;
     }
 
     {
@@ -1579,14 +1601,31 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         s.detail = format!("Starting API server from {}...", root.display());
     }
 
-    let mut cmd = tokio::process::Command::new(&uv_bin);
-    let mut serve_argv: Vec<String> = vec![
-        "run".into(),
-        "jarvis".into(),
-        "serve".into(),
-        "--port".into(),
-        JARVIS_PORT.to_string(),
-    ];
+    // Spawn the backend. Prefer the bundled myJarvis sidecar (standalone
+    // binary) when present so the process appears as `myJarvis` in macOS
+    // permission dialogs; otherwise fall back to `uv run jarvis serve`.
+    let (bin, mut serve_argv): (String, Vec<String>) = if let Some(sb) = &sidecar_bin {
+        (
+            sb.clone(),
+            vec![
+                "serve".into(),
+                "--port".into(),
+                JARVIS_PORT.to_string(),
+            ],
+        )
+    } else {
+        (
+            uv_bin.clone(),
+            vec![
+                "run".into(),
+                "jarvis".into(),
+                "serve".into(),
+                "--port".into(),
+                JARVIS_PORT.to_string(),
+            ],
+        )
+    };
+    let mut cmd = tokio::process::Command::new(&bin);
     serve_argv.extend(plan.serve_args.iter().cloned());
     // If the Ollama pull fell back to a different tag than planned, serve the
     // tag that is actually present. boot_plan always emits `--model` followed

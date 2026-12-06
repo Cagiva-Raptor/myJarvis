@@ -53,7 +53,10 @@
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
       "timestampUrl": "http://timestamp.digicert.com"
-    }
+    },
+    "externalBin": [
+      "binaries/myJarvis"
+    ]
   },
   "plugins": {
     "updater": {
@@ -65,7 +68,9 @@
     },
     "deep-link": {
       "desktop": {
-        "schemes": ["myjarvis"]
+        "schemes": [
+          "myjarvis"
+        ]
       }
     }
   }

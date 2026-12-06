@@ -1,3 +1,6 @@
 # Downloaded sidecar binaries — platform-specific, not committed
 ollama-*
 !.gitignore
+
+# myJarvis backend sidecar (built via pyinstaller, not committed)
+myJarvis-*
