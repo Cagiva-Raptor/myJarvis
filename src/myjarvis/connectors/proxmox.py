@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
@@ -228,6 +229,8 @@ class ProxmoxConnector(BaseConnector):
     def __init__(self, *, config_path: str = _DEFAULT_CONFIG_PATH) -> None:
         self._config_path = Path(config_path)
         self._status = SyncStatus()
+        # (monotonic timestamp, node count) for the data-source list.
+        self._node_count_cache: Optional[tuple[float, Optional[int]]] = None
 
     def _load_config(self) -> Dict[str, Any]:
         data = json.loads(self._config_path.read_text(encoding="utf-8"))
@@ -292,11 +295,27 @@ class ProxmoxConnector(BaseConnector):
         except (OSError, KeyError, json.JSONDecodeError, TypeError, ValueError):
             return False
 
+    _NODE_COUNT_TTL_SECONDS = 60.0
+
+    def _cached_node_count(self, cfg: Dict[str, Any]) -> Optional[int]:
+        """Number of cluster nodes, cached so the connector list stays fast."""
+        now = time.monotonic()
+        cached = self._node_count_cache
+        if cached and now - cached[0] < self._NODE_COUNT_TTL_SECONDS:
+            return cached[1]
+        try:
+            nodes = _request(cfg, "GET", "/nodes", timeout=3.0)
+        except Exception:
+            nodes = None
+        count = len(nodes) if isinstance(nodes, list) else None
+        self._node_count_cache = (now, count)
+        return count
+
     def public_config(self) -> Dict[str, Any]:
         """Non-secret settings that clients may show and prefill.
 
-        Returns the host, port, TLS setting and the token's user/token id —
-        never the API-token secret or password.
+        Returns the host, port, TLS setting, the token's user/token id and the
+        node count — never the API-token secret or password.
         """
         try:
             cfg = self._load_config()
@@ -314,6 +333,9 @@ class ProxmoxConnector(BaseConnector):
             out["token_id"] = match.group("tid")
         elif cfg.get("username"):
             out["username"] = cfg.get("username")
+        node_count = self._cached_node_count(cfg)
+        if node_count is not None:
+            out["nodes"] = node_count
         return out
 
     def disconnect(self) -> None:

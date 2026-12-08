@@ -724,6 +724,29 @@ def create_connectors_router():
         try:
             auth_type = getattr(instance, "auth_type", "unknown")
 
+            if auth_type == "qr":
+                # Linked-device pairing (WhatsApp Web): the connector starts
+                # its session and the UI shows the QR code the phone scans.
+                # There is no credential to paste, so there is nothing to
+                # validate here; connection completes asynchronously.
+                if not hasattr(instance, "start_link"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Connector '{connector_id}' does not support QR "
+                            "pairing"
+                        ),
+                    )
+                from starlette.concurrency import run_in_threadpool
+
+                await run_in_threadpool(instance.start_link)
+                return {
+                    "connector_id": connector_id,
+                    "connected": False,
+                    "status": "qr_pending",
+                    "qr": instance.link_state(),
+                }
+
             if auth_type == "filesystem":
                 # Filesystem connectors accept a vault / directory path.
                 if req.path:
@@ -887,6 +910,72 @@ def create_connectors_router():
             "status": "connected" if instance.is_connected() else "pending",
             "sync_status": sync_status,
         }
+
+    @router.post("/{connector_id}/qr/start")
+    async def start_qr_link(connector_id: str):
+        """Start a QR pairing session (WhatsApp Web linked-device flow)."""
+        _ensure_connectors_registered()
+        if not ConnectorRegistry.contains(connector_id):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Connector '{connector_id}' not found",
+            )
+        instance = _get_or_create(connector_id)
+        if not hasattr(instance, "start_link"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Connector '{connector_id}' does not support QR pairing",
+            )
+        from starlette.concurrency import run_in_threadpool
+
+        await run_in_threadpool(instance.start_link)
+        return instance.link_state()
+
+    @router.get("/{connector_id}/qr")
+    async def qr_link_status(connector_id: str):
+        """Return the QR / connection state of a linked-device session."""
+        _ensure_connectors_registered()
+        if not ConnectorRegistry.contains(connector_id):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Connector '{connector_id}' not found",
+            )
+        instance = _get_or_create(connector_id)
+        if not hasattr(instance, "link_state"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Connector '{connector_id}' does not support QR pairing",
+            )
+        from starlette.concurrency import run_in_threadpool
+
+        state = await run_in_threadpool(instance.link_state)
+        if state.get("status") == "connected":
+            # Pairing just finished: index the message history WhatsApp sent.
+            try:
+                _start_sync(connector_id, instance)
+            except Exception:  # noqa: BLE001 - polling must stay responsive
+                logger.debug("Post-pairing sync failed for %s", connector_id, exc_info=True)
+        return state
+
+    @router.post("/{connector_id}/qr/logout")
+    async def qr_logout(connector_id: str):
+        """Unlink a QR-paired device and remove its stored credentials."""
+        _ensure_connectors_registered()
+        if not ConnectorRegistry.contains(connector_id):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Connector '{connector_id}' not found",
+            )
+        instance = _get_or_create(connector_id)
+        if not hasattr(instance, "disconnect"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Connector '{connector_id}' does not support QR pairing",
+            )
+        from starlette.concurrency import run_in_threadpool
+
+        await run_in_threadpool(instance.disconnect)
+        return {"connector_id": connector_id, "connected": False}
 
     @router.post("/{connector_id}/disconnect")
     @_serialized_async

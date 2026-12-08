@@ -38,6 +38,7 @@ dependencies = [
     "posthog>=3.0",
     # Process identity and descendant cleanup for the source-checkout GUI.
     "psutil>=5.9",
+    "qrcode>=8",
     "python-telegram-bot>=22.8",
     "rich>=13",
     "tomli>=2.0; python_version < '3.11'",

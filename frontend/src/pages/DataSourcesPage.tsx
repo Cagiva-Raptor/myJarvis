@@ -15,7 +15,7 @@ import {
   indexMemoryPath,
 } from '../lib/api';
 import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
-import { getBase, isTauri } from '../lib/api';
+import { apiFetch, getBase, isTauri } from '../lib/api';
 import {
   Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
   Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
@@ -567,6 +567,154 @@ function metaFor(connectorId: string) {
   return SOURCE_CATALOG.find((s) => s.connector_id === id);
 }
 
+// Connectors that are messaging channels rather than data sources. Their
+// setup lives on the Messaging Channels tab; the Slack connector still
+// belongs there because it indexes message history the assistant can search.
+const MESSAGING_CONNECTOR_IDS: string[] = ['slack', 'whatsapp'];
+
+// Secondary label behind a connected source's name: the mailbox address for
+// email accounts, the cluster size for a Proxmox node. Empty when the
+// connector exposes no safe details.
+function accountLabelFor(c: {
+  connector_id: string;
+  details?: Record<string, unknown> | null;
+}): string {
+  const details = c.details ?? {};
+  if (/^(gmail|outlook|imap)/.test(c.connector_id)) {
+    return typeof details.email === 'string' ? details.email : '';
+  }
+  if (c.connector_id.startsWith('proxmox')) {
+    const nodes = details.nodes;
+    if (typeof nodes === 'number') return `${nodes} Node${nodes === 1 ? '' : 's'}`;
+  }
+  if (c.connector_id === 'whatsapp') {
+    return typeof details.phone === 'string' ? details.phone : '';
+  }
+  return '';
+}
+
+// WhatsApp links through WhatsApp Web: the backend starts a Baileys bridge,
+// this panel shows the QR code it publishes and polls until the phone has
+// scanned it (WhatsApp -> Linked devices -> Link a device).
+function QrLinkPanel({
+  connectorId,
+  onConnected,
+}: {
+  connectorId: string;
+  onConnected?: () => void;
+}) {
+  const [qr, setQr] = useState<string | null>(null);
+  const [status, setStatus] = useState('starting');
+  const [phone, setPhone] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      try {
+        const res = await apiFetch(`/v1/connectors/${encodeURIComponent(connectorId)}/qr`);
+        if (!res.ok) throw new Error(`Status ${res.status}`);
+        const data = await res.json();
+        if (cancelled) return;
+        setQr(typeof data.qr === 'string' && data.qr ? data.qr : null);
+        setStatus(typeof data.status === 'string' ? data.status : '');
+        setPhone(typeof data.phone === 'string' ? data.phone : '');
+        setError(typeof data.error === 'string' ? data.error : '');
+        if (data.status === 'connected') {
+          onConnected?.();
+          return;
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        setError(err?.message || 'Could not reach the WhatsApp bridge');
+      }
+      if (!cancelled) timer = setTimeout(poll, 2500);
+    };
+
+    (async () => {
+      try {
+        const res = await apiFetch(`/v1/connectors/${encodeURIComponent(connectorId)}/qr/start`, {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || `Start failed: ${res.status}`);
+        }
+      } catch (err: any) {
+        if (!cancelled) setError(err?.message || 'Could not start the WhatsApp bridge');
+        return;
+      }
+      poll();
+    })();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [connectorId]);
+
+  const statusLabel =
+    status === 'connected'
+      ? `Linked${phone ? ` as ${phone}` : ''}`
+      : status === 'awaiting_scan'
+        ? 'Waiting for you to scan the code'
+        : status === 'error'
+          ? 'The WhatsApp bridge stopped'
+          : 'Starting the WhatsApp bridge…';
+
+  return (
+    <div style={{
+      background: 'var(--color-bg)',
+      border: '1px solid var(--color-border)',
+      borderRadius: 6, padding: 12, marginBottom: 8,
+      textAlign: 'center',
+    }}>
+      {qr ? (
+        <img
+          src={qr}
+          alt="WhatsApp Web QR code"
+          width={220}
+          height={220}
+          style={{ background: '#fff', padding: 8, borderRadius: 6, display: 'inline-block' }}
+        />
+      ) : (
+        <div style={{
+          height: 220, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          fontSize: 12, color: 'var(--color-text-secondary)',
+        }}>
+          {status === 'connected' ? 'Your phone is linked.' : 'Preparing the QR code…'}
+        </div>
+      )}
+      <div style={{
+        marginTop: 8, fontSize: 12, fontWeight: 600,
+        color: status === 'connected' ? 'var(--color-success)' : 'var(--color-text)',
+      }}>
+        {statusLabel}
+      </div>
+      {status === 'starting' && (
+        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--color-text-tertiary)' }}>
+          The first start installs the bridge dependencies, which can take a minute.
+        </div>
+      )}
+      {error && (
+        <div style={{ marginTop: 6, fontSize: 11, color: 'var(--color-error)' }}>{error}</div>
+      )}
+      <div style={{ marginTop: 8 }}>
+        <a
+          href="https://web.whatsapp.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ color: 'var(--color-accent)', fontSize: 11, textDecoration: 'underline' }}
+        >
+          Open WhatsApp Web &rarr;
+        </a>
+      </div>
+    </div>
+  );
+}
+
 // Advanced OAuth disclosure for the unified Gmail card. Hidden by default;
 // expands to a Client ID + Client Secret form that POSTs to the OAuth
 // `gmail` backend connector. Lives here rather than in SOURCE_CATALOG
@@ -909,7 +1057,12 @@ export function SyncStatusDisplay({
   );
 }
 
-function DataSourcesSection() {
+function DataSourcesSection({
+  connectorIds = null,
+}: {
+  /** When set, only these connectors are rendered (used by the Messaging tab). */
+  connectorIds?: readonly string[] | null;
+} = {}) {
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
   const googleDriveEnabled = useAppStore((s) => s.settings.googleDriveEnabled);
@@ -934,6 +1087,7 @@ function DataSourcesSection() {
           connected: c.connected,
           chunks: (c as any).chunks || 0,
           auth_type: c.auth_type,
+          details: c.details ?? null,
         })),
       );
     } catch {
@@ -1059,6 +1213,7 @@ function DataSourcesSection() {
             connected: c.connected,
             chunks: (c as any).chunks || 0,
             auth_type: c.auth_type,
+            details: c.details ?? null,
           })));
           break;
         }
@@ -1143,13 +1298,21 @@ function DataSourcesSection() {
     ? unifiedConnectorsRaw
     : unifiedConnectorsRaw.filter((c) => c.connector_id !== 'gdrive');
 
-  const connected = unifiedConnectors.filter((c) => c.connected);
-  const notConnectedBase = unifiedConnectors.filter((c) => !c.connected);
+  // Message channels are configured on the Messaging tab, so they are hidden
+  // from the Data Sources list unless that tab asks for them explicitly.
+  const scopedConnectors = connectorIds
+    ? unifiedConnectors.filter((c) => connectorIds.includes(c.connector_id))
+    : unifiedConnectors.filter((c) => !MESSAGING_CONNECTOR_IDS.includes(c.connector_id));
+
+  const connected = scopedConnectors.filter((c) => c.connected);
+  const notConnectedBase = scopedConnectors.filter((c) => !c.connected);
   // Always show the upload card in the not-connected list (it has no backend connector)
   const uploadEntry = { connector_id: 'upload', display_name: 'Upload / Paste', connected: false, chunks: 0, auth_type: 'local' };
-  const notConnected = notConnectedBase.some((c) => c.connector_id === 'upload')
+  const notConnected = connectorIds
     ? notConnectedBase
-    : [...notConnectedBase, uploadEntry];
+    : notConnectedBase.some((c) => c.connector_id === 'upload')
+      ? notConnectedBase
+      : [...notConnectedBase, uploadEntry];
   const connectorActionsBusy = loading || disconnectingId !== null;
 
   if (isFirstLoad) {
@@ -1189,6 +1352,7 @@ function DataSourcesSection() {
           <div className="flex flex-col gap-2">
           {connected.map((c) => {
             const meta = metaFor(c.connector_id);
+            const accountLabel = accountLabelFor(c);
             const unit = meta?.unitLabel || 'items';
             const sync = syncStatuses[c.connector_id];
             const hasError = !!sync?.error;
@@ -1209,6 +1373,11 @@ function DataSourcesSection() {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="font-semibold" style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>
                       {meta?.display_name ?? c.display_name}
+                      {accountLabel && (
+                        <span style={{ fontWeight: 400, color: 'var(--color-text-tertiary)' }}>
+                          {' - '}{accountLabel}
+                        </span>
+                      )}
                     </div>
                     <SyncStatusDisplay
                       chunks={c.chunks}
@@ -1331,6 +1500,12 @@ function DataSourcesSection() {
                         )}
                       </div>
                     ))}
+                    {c.auth_type === 'qr' && (
+                      <QrLinkPanel
+                        connectorId={c.connector_id}
+                        onConnected={() => { loadConnectors(); loadSyncStatuses(); }}
+                      />
+                    )}
                     {meta?.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}
@@ -2052,6 +2227,17 @@ function MessagingSection({ agentId }: { agentId: string }) {
           </div>
         );
       })}
+
+      {/* Slack and WhatsApp index their message history into memory. They are
+          messaging channels, so their setup lives on this tab rather than in
+          the Data Sources list. */}
+      <div style={{ marginTop: 22 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>Message history</div>
+        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+          Index Slack and WhatsApp messages so your agent can search them alongside your other sources. WhatsApp links through WhatsApp Web: scan the QR code with your phone.
+        </div>
+        <DataSourcesSection connectorIds={MESSAGING_CONNECTOR_IDS} />
+      </div>
     </div>
   );
 }

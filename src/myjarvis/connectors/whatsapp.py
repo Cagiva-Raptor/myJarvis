@@ -1,111 +1,107 @@
-"""WhatsApp chat export connector.
+"""WhatsApp connector — linked through WhatsApp Web (QR code scan).
 
-Reads WhatsApp chat history from exported .txt files.  WhatsApp allows
-exporting individual chats via *Chat → More → Export Chat* on iOS/Android,
-producing plain-text files in a well-known format.
+Pairing works exactly like WhatsApp Web: the connector starts the bundled
+Baileys bridge, the UI shows the QR code it receives, and the phone links the
+device by scanning it (*WhatsApp → Linked devices → Link a device*).
 
-Export line format::
-
-    1/15/24, 10:30 AM - Alice: Hey, how are you?
-    1/15/24, 10:31 AM - Bob: Good thanks! Working on the project.
-
-Each .txt file in the configured directory is parsed and yielded as a
-single :class:`~myjarvis.connectors._stubs.Document` with ``doc_type``
-``"message"`` and the message lines joined as content.
+Once linked, the bridge appends every message it receives (plus the history
+batch WhatsApp sends after pairing) to ``messages.jsonl``.  :meth:`sync`
+groups those records per chat and yields one document per chat for the
+knowledge store.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
-import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from myjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
 from myjarvis.core.registry import ConnectorRegistry
 from myjarvis.tools._stubs import ToolSpec
+from myjarvis.whatsapp_web import (
+    STATE_CONNECTED,
+    WhatsAppWebSession,
+    get_session,
+    qr_svg_data_url,
+)
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Export line regex
-# ---------------------------------------------------------------------------
-
-# Matches lines of the form:
-#   1/15/24, 10:30 AM - Sender: Message text
-#   12/31/2024, 9:05 PM - Alice: Some message
-_LINE_RE = re.compile(
-    r"^(\d{1,2}/\d{1,2}/\d{2,4},\s+\d{1,2}:\d{2}\s*[APap][Mm])\s*-\s*(.+?):\s*(.+)$"
-)
-
-# Date formats tried in order.  WhatsApp varies by locale/OS version.
-_DATE_FORMATS = [
-    "%m/%d/%y, %I:%M %p",  # 1/15/24, 10:30 AM
-    "%m/%d/%Y, %I:%M %p",  # 1/15/2024, 10:30 AM
-    "%d/%m/%y, %I:%M %p",  # 15/1/24, 10:30 AM  (some locales)
-    "%d/%m/%Y, %I:%M %p",  # 15/1/2024, 10:30 AM
-]
+# Cap per chat so a long-running archive stays inside one reasonable document.
+_MAX_MESSAGES_PER_CHAT = 1000
 
 
-def _parse_timestamp(ts_str: str) -> Optional[datetime]:
-    """Try to parse a WhatsApp timestamp string into a UTC-aware datetime."""
-    # Normalise whitespace in AM/PM (the regex allows optional space)
-    ts_str = ts_str.strip()
-    for fmt in _DATE_FORMATS:
-        try:
-            dt = datetime.strptime(ts_str, fmt)
-            return dt.replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    logger.debug("Could not parse WhatsApp timestamp: %r", ts_str)
-    return None
-
-
-# ---------------------------------------------------------------------------
-# WhatsAppConnector
-# ---------------------------------------------------------------------------
+def _chat_title(jid: str, chat_name: str) -> str:
+    """Human-readable chat name for a WhatsApp JID."""
+    if chat_name:
+        return chat_name
+    if jid.endswith("@g.us"):
+        return f"WhatsApp group {jid.split('@', 1)[0]}"
+    if jid.endswith("@broadcast"):
+        return f"WhatsApp broadcast {jid.split('@', 1)[0]}"
+    user = jid.split("@", 1)[0].split(":", 1)[0]
+    return f"+{user}" if user.isdigit() else (user or jid)
 
 
 @ConnectorRegistry.register("whatsapp")
 class WhatsAppConnector(BaseConnector):
-    """Read WhatsApp message history from exported .txt files.
-
-    WhatsApp allows exporting individual chats as plain-text files via
-    *Chat → More → Export Chat*.  Point this connector at the directory
-    containing those files (one file per chat) and it will parse each file
-    into a :class:`~myjarvis.connectors._stubs.Document`.
+    """WhatsApp chats, linked with a QR code through WhatsApp Web.
 
     Parameters
     ----------
-    export_path:
-        Path to the directory containing WhatsApp export .txt files.
-        If empty, no documents are yielded.
+    runtime_dir:
+        Optional override for the session directory (auth state and the
+        message log).  Defaults to ``<config dir>/whatsapp_web``.
     """
 
     connector_id = "whatsapp"
     display_name = "WhatsApp"
-    auth_type = "filesystem"
+    auth_type = "qr"
 
-    def __init__(self, export_path: str = "") -> None:
-        self._export_path = Path(export_path) if export_path else Path("")
-        self._items_synced: int = 0
-        self._items_total: int = 0
+    def __init__(self, runtime_dir: str = "") -> None:
+        self._session: WhatsAppWebSession = (
+            WhatsAppWebSession(runtime_dir) if runtime_dir else get_session()
+        )
+        self._items_synced = 0
+        self._items_total = 0
         self._last_sync: Optional[datetime] = None
+        self._error: Optional[str] = None
+
+    # ------------------------------------------------------------------
+    # Linking (QR flow)
+    # ------------------------------------------------------------------
+
+    def start_link(self) -> str:
+        """Start the WhatsApp Web session; the QR code arrives asynchronously."""
+        self._session.start()
+        return self.link_state().get("status", "")
+
+    def link_state(self) -> Dict[str, Any]:
+        """Return ``{status, qr, phone, error}`` for the linking UI."""
+        state = self._session.state()
+        return {
+            "status": state.get("status", ""),
+            "qr": qr_svg_data_url(str(state.get("qr") or "")),
+            "phone": state.get("phone", ""),
+            "error": state.get("error", ""),
+        }
 
     # ------------------------------------------------------------------
     # BaseConnector interface
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if the export directory exists and contains .txt files."""
-        if not self._export_path or not self._export_path.is_dir():
-            return False
-        return any(self._export_path.glob("*.txt"))
+        """True when the device is linked (live session or stored credentials)."""
+        status = self._session.state().get("status", "")
+        return status == STATE_CONNECTED or self._session.is_paired()
 
     def disconnect(self) -> None:
-        """No-op: filesystem connector has nothing to disconnect."""
+        """Unlink the device and remove the stored WhatsApp Web credentials."""
+        self._session.logout()
 
     def sync(
         self,
@@ -113,43 +109,84 @@ class WhatsAppConnector(BaseConnector):
         since: Optional[datetime] = None,
         cursor: Optional[str] = None,  # noqa: ARG002
     ) -> Iterator[Document]:
-        """Parse WhatsApp export files and yield one Document per chat file.
+        """Yield one document per WhatsApp chat from the bridge message log."""
+        # Keep the linked device listening while it is paired, so new messages
+        # are appended to the log this sync reads from.
+        if self._session.is_paired():
+            self._session.start()
 
-        Parameters
-        ----------
-        since:
-            If provided, skip files (chats) whose most recent message is
-            before this datetime.  A file is included if *any* of its
-            messages are on or after *since*.
-        cursor:
-            Not used (included for API compatibility).
-
-        Yields
-        ------
-        Document
-            One document per .txt export file.  The document content is the
-            full parsed text of the chat with timestamp and sender prefixes.
-            Participants are extracted from the set of senders found.
-        """
-        if not self._export_path or not self._export_path.is_dir():
-            return
-
-        txt_files = sorted(self._export_path.glob("*.txt"))
-        self._items_total = len(txt_files)
-        synced = 0
+        records = self._read_records()
+        self._items_total = len(records)
 
         since_utc: Optional[datetime] = None
         if since is not None:
-            if since.tzinfo is None:
-                since_utc = since.replace(tzinfo=timezone.utc)
-            else:
-                since_utc = since
+            since_utc = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
 
-        for txt_file in txt_files:
-            doc = self._parse_export_file(txt_file, since=since_utc)
-            if doc is not None:
-                synced += 1
-                yield doc
+        chats: Dict[str, Dict[str, Any]] = {}
+        seen_ids: set[str] = set()
+        for record in records:
+            message_id = str(record.get("message_id") or "")
+            if message_id:
+                if message_id in seen_ids:
+                    continue
+                seen_ids.add(message_id)
+            jid = str(record.get("jid") or "")
+            text = str(record.get("text") or "").strip()
+            if not jid or not text:
+                continue
+            chat = chats.setdefault(
+                jid,
+                {
+                    "chat_name": str(record.get("chat_name") or ""),
+                    "messages": {},
+                },
+            )
+            if record.get("chat_name") and not chat["chat_name"]:
+                chat["chat_name"] = str(record["chat_name"])
+            timestamp = float(record.get("timestamp") or 0)
+            chat["messages"][timestamp] = record
+
+        synced = 0
+        for jid, chat in chats.items():
+            messages = [chat["messages"][ts] for ts in sorted(chat["messages"])]
+            if not messages:
+                continue
+            if _MAX_MESSAGES_PER_CHAT and len(messages) > _MAX_MESSAGES_PER_CHAT:
+                messages = messages[-_MAX_MESSAGES_PER_CHAT:]
+
+            parsed = [
+                (self._as_datetime(float(m.get("timestamp") or 0)), m)
+                for m in messages
+            ]
+            if since_utc is not None and parsed[-1][0] < since_utc:
+                continue
+
+            title = _chat_title(jid, chat["chat_name"])
+            lines: List[str] = []
+            participants: set[str] = set()
+            for when, message in parsed:
+                sender = str(message.get("sender") or "")
+                if sender and sender != "me":
+                    participants.add(sender)
+                lines.append(f"[{when.strftime('%Y-%m-%d %H:%M')}] {sender}: {message.get('text')}")
+
+            digest = hashlib.sha1(jid.encode(), usedforsecurity=False).hexdigest()[:16]
+            synced += 1
+            yield Document(
+                doc_id=f"whatsapp:{digest}",
+                source="whatsapp",
+                doc_type="message",
+                content="\n".join(lines),
+                title=title,
+                participants=sorted(participants),
+                timestamp=parsed[0][0],
+                metadata={
+                    "chat_jid": jid,
+                    "chat_name": title,
+                    "message_count": len(lines),
+                    "last_message": parsed[-1][0].isoformat(),
+                },
+            )
 
         self._items_synced = synced
         self._last_sync = datetime.now(tz=timezone.utc)
@@ -161,14 +198,20 @@ class WhatsAppConnector(BaseConnector):
             items_synced=self._items_synced,
             items_total=self._items_total,
             last_sync=self._last_sync,
+            error=self._error,
         )
+
+    def public_config(self) -> Dict[str, Any]:
+        """Non-secret details the UI shows next to the connector name."""
+        phone = self._session.state().get("phone", "")
+        return {"phone": phone} if phone else {}
 
     # ------------------------------------------------------------------
     # MCP tools
     # ------------------------------------------------------------------
 
     def mcp_tools(self) -> List[ToolSpec]:
-        """Expose two MCP tool specs for real-time WhatsApp queries."""
+        """Expose WhatsApp message search over the linked message log."""
         return [
             ToolSpec(
                 name="whatsapp_search_messages",
@@ -196,8 +239,8 @@ class WhatsAppConnector(BaseConnector):
             ToolSpec(
                 name="whatsapp_get_chat",
                 description=(
-                    "Retrieve the full message history for a specific WhatsApp chat "
-                    "by chat name (the export filename without the .txt extension)."
+                    "Retrieve the full message history for a specific WhatsApp "
+                    "chat by contact name, phone number or group name."
                 ),
                 parameters={
                     "type": "object",
@@ -205,8 +248,7 @@ class WhatsAppConnector(BaseConnector):
                         "chat_name": {
                             "type": "string",
                             "description": (
-                                "Name of the chat (matches the .txt filename, "
-                                "e.g. 'WhatsApp Chat with Alice')"
+                                "Name of the chat, contact phone number or group name"
                             ),
                         },
                         "max_results": {
@@ -225,75 +267,38 @@ class WhatsAppConnector(BaseConnector):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _parse_export_file(
-        self, path: Path, *, since: Optional[datetime] = None
-    ) -> Optional[Document]:
-        """Parse a single WhatsApp export .txt file.
-
-        Returns a :class:`Document` if the file contains parseable messages
-        that are on or after *since*, or ``None`` if it should be skipped.
-        """
+    def _read_records(self) -> List[Dict[str, Any]]:
+        """Read the bridge's JSONL message log, tolerating partial lines."""
+        path: Path = self._session.messages_file
+        if not path.exists():
+            return []
+        records: List[Dict[str, Any]] = []
         try:
-            raw = path.read_text(encoding="utf-8", errors="replace")
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(record, dict):
+                        records.append(record)
         except OSError:
-            logger.warning("Could not read WhatsApp export file: %s", path)
-            return None
+            logger.warning("Could not read WhatsApp message log at %s", path)
+            self._error = f"Could not read {path}"
+            return []
+        return records
 
-        chat_name = path.stem
-        lines: List[str] = []
-        participants: set[str] = set()
-        latest_ts: Optional[datetime] = None
-        earliest_ts: Optional[datetime] = None
-
-        for raw_line in raw.splitlines():
-            m = _LINE_RE.match(raw_line.strip())
-            if not m:
-                # System message or continuation line — append to previous
-                if lines:
-                    lines[-1] = lines[-1] + " " + raw_line.strip()
-                continue
-
-            ts_str, sender, text = m.group(1), m.group(2), m.group(3)
-            dt = _parse_timestamp(ts_str)
-
-            participants.add(sender)
-
-            if dt is not None:
-                if earliest_ts is None or dt < earliest_ts:
-                    earliest_ts = dt
-                if latest_ts is None or dt > latest_ts:
-                    latest_ts = dt
-
-            # Format: "[timestamp] Sender: message"
-            ts_label = dt.strftime("%Y-%m-%d %H:%M") if dt else ts_str
-            lines.append(f"[{ts_label}] {sender}: {text}")
-
-        if not lines:
-            return None
-
-        # Apply since filter: skip the whole chat if the latest message
-        # predates the since threshold.
-        if since is not None and latest_ts is not None and latest_ts < since:
-            return None
-
-        content = "\n".join(lines)
-        path_hash = hashlib.sha1(path.name.encode(), usedforsecurity=False)
-        doc_id = f"whatsapp:{path_hash.hexdigest()[:16]}"
-
-        return Document(
-            doc_id=doc_id,
-            source="whatsapp",
-            doc_type="message",
-            content=content,
-            title=chat_name,
-            participants=sorted(participants),
-            timestamp=earliest_ts or datetime.now(tz=timezone.utc),
-            metadata={
-                "chat_name": chat_name,
-                "export_file": str(path),
-                "message_count": len(lines),
-            },
-        )
+    @staticmethod
+    def _as_datetime(timestamp: float) -> datetime:
+        if timestamp > 1e11:  # milliseconds
+            timestamp = timestamp / 1000.0
+        try:
+            return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return datetime.now(tz=timezone.utc)
 
 
 __all__ = ["WhatsAppConnector"]

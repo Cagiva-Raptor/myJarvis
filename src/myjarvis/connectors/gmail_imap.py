@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
 from imaplib import IMAP4
-from typing import Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from myjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
 from myjarvis.connectors.oauth import delete_tokens, load_tokens, save_tokens
@@ -282,6 +282,24 @@ class GmailIMAPConnector(BaseConnector):
         """Return (email, password) — direct args take priority."""
         email_address, password, _, _, _, _ = self._resolve_connection()
         return email_address, password
+
+    def public_config(self) -> Dict[str, Any]:
+        """Non-secret account details clients may display.
+
+        Returns the mailbox address and IMAP endpoint — never the password.
+        """
+        try:
+            email_address, _, host, port, _, _ = self._resolve_connection()
+        except (OSError, ValueError, TypeError):
+            return {}
+        out: Dict[str, Any] = {}
+        if email_address:
+            out["email"] = email_address
+        if host:
+            out["imap_host"] = host
+        if port:
+            out["imap_port"] = port
+        return out
 
     def _host_for_email(self, email_address: str) -> str:
         """Return the connector's provider host for *email_address*."""

@@ -7,7 +7,7 @@ export interface SetupStep {
 export interface ConnectorMeta {
   connector_id: string;
   display_name: string;
-  auth_type: 'oauth' | 'local' | 'bridge' | 'filesystem' | 'token';
+  auth_type: 'oauth' | 'local' | 'bridge' | 'filesystem' | 'token' | 'qr';
   category: 'communication' | 'documents' | 'pim' | 'other';
   icon: string;
   color: string;
@@ -32,15 +32,30 @@ export interface OAuthSetupInfo {
   has_credentials: boolean;
 }
 
+export interface ConnectorDetails {
+  /** Mailbox address of an email account. */
+  email?: string;
+  imap_host?: string;
+  imap_port?: number;
+  host?: string;
+  port?: number;
+  /** Cluster node count for a Proxmox node. */
+  nodes?: number;
+  /** Linked WhatsApp phone number (WhatsApp Web linked device). */
+  phone?: string;
+  [key: string]: unknown;
+}
+
 export interface ConnectorInfo {
   connector_id: string;
   display_name: string;
-  auth_type: "oauth" | "local" | "bridge" | "filesystem" | "token";
+  auth_type: "oauth" | "local" | "bridge" | "filesystem" | "token" | "qr";
   connected: boolean;
   auth_url?: string;
   mcp_tools?: string[];
   chunks?: number;
   oauth_setup?: OAuthSetupInfo | null;
+  details?: ConnectorDetails | null;
 }
 
 export interface SyncStatus {
@@ -517,27 +532,24 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
   {
     connector_id: 'whatsapp',
     display_name: 'WhatsApp',
-    auth_type: 'oauth',
+    auth_type: 'qr',
     category: 'communication',
     icon: 'MessageSquare',
     color: 'text-green-400',
-    description: 'WhatsApp messages (Meta Cloud API)',
+    description: 'WhatsApp Web — link this device by scanning a QR code',
     unitLabel: 'messages',
     steps: [
       {
-        label: 'Log in at Meta for Developers, open "My Apps" (top right) → click "Create App" → choose "Business" type → fill in your app details and click "Create App"',
-        url: 'https://developers.facebook.com/',
-        urlLabel: 'Open Meta for Developers',
+        label: 'Open WhatsApp Web on any device, or on your phone go to WhatsApp → Settings → Linked devices',
+        url: 'https://web.whatsapp.com',
+        urlLabel: 'Open WhatsApp Web',
       },
       {
-        label: 'On the app dashboard, find "WhatsApp" and click "Set up". Follow the prompts to add a WhatsApp test number. Go to "API Setup" and copy the temporary access token',
+        label: 'Choose "Link a device" and hold your phone up to the QR code below. Jarvis is then listed as a linked device, exactly like WhatsApp Web',
       },
       {
-        label: 'Copy your "Phone Number ID" (shown on the API Setup page) and the access token. Paste them below separated by a colon — e.g. 123456789:EAABx...',
+        label: 'After the first scan the link stays active: incoming messages are added to your knowledge base on every sync',
       },
-    ],
-    inputFields: [
-      { name: 'token', placeholder: 'Phone Number ID:Access Token', type: 'password' },
     ],
   },
 ];
