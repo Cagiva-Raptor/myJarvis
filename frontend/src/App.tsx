@@ -57,6 +57,15 @@ export default function App() {
     return () => clearInterval(interval);
   }, [importOverlay]);
 
+  // Pull in conversations written by other devices (server-side history),
+  // and keep polling so a session started elsewhere appears here too.
+  const mergeServerConversations = useAppStore((s) => s.mergeServerConversations);
+  useEffect(() => {
+    mergeServerConversations();
+    const interval = setInterval(mergeServerConversations, 60000);
+    return () => clearInterval(interval);
+  }, [mergeServerConversations]);
+
   // Fetch models on mount
   useEffect(() => {
     fetchModels()

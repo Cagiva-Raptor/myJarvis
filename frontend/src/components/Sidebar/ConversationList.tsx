@@ -1,6 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { useAppStore } from '../../lib/store';
+import { RETENTION_OPTIONS } from '../../lib/conversations-api';
 
 interface Props {
   searchQuery: string;
@@ -27,6 +28,7 @@ export function ConversationList({ searchQuery }: Props) {
   );
   const selectConversation = useAppStore((s) => s.selectConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
+  const setConversationRetention = useAppStore((s) => s.setConversationRetention);
 
   const filtered = searchQuery
     ? conversations.filter((c) =>
@@ -77,10 +79,30 @@ export function ConversationList({ searchQuery }: Props) {
               >
                 {conv.title}
               </div>
-              <div className="text-[11px] mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
+              <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--color-text-tertiary)' }}>
                 {formatRelativeTime(conv.updatedAt)}
+                {conv.deviceName ? ` \u00b7 ${conv.deviceName}` : ''}
               </div>
             </button>
+            <select
+              value={String(conv.retentionDays ?? 7)}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setConversationRetention(conv.id, Number(e.target.value))}
+              title="How long this session is kept before it is deleted"
+              aria-label="Session retention"
+              className="mr-1 rounded px-1 py-0.5 text-[10px] cursor-pointer"
+              style={{
+                background: 'var(--color-bg-secondary)',
+                color: 'var(--color-text-tertiary)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              {RETENTION_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
             <button
               onClick={(e) => {
                 e.stopPropagation();

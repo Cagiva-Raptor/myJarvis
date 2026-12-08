@@ -137,6 +137,13 @@ export interface Conversation {
   updatedAt: number;
   model: string;
   messages: ChatMessage[];
+  /** Device that last wrote this conversation (cross-device history sync). */
+  deviceId?: string;
+  deviceName?: string;
+  /** Retention window in days; 0 keeps the conversation forever. */
+  retentionDays?: number;
+  /** Server-side expiry timestamp (ms), null when kept forever. */
+  expiresAt?: number | null;
 }
 
 export interface ConversationStore {

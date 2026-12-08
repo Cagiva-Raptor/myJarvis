@@ -1430,6 +1430,11 @@ def include_all_routes(app) -> None:
     app.include_router(telemetry_router)
     app.include_router(skills_router)
     app.include_router(sessions_router)
+    from myjarvis.server.conversations_router import (
+        router as conversations_router,  # noqa: PLC0415
+    )
+
+    app.include_router(conversations_router)
     app.include_router(budget_router)
     app.include_router(metrics_router)
     app.include_router(websocket_router)

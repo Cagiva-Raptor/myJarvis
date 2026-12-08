@@ -14,6 +14,13 @@ import type {
   TokenUsage,
 } from '../types';
 import type { ManagedAgent } from './api';
+import {
+  deleteServerConversation,
+  fetchServerConversations,
+  putServerConversation,
+  setServerConversationRetention,
+} from './conversations-api';
+import { getDeviceIdentity } from './device';
 import type { LanguageCode } from './language';
 import { isEmbedOnlyModel } from './model-capabilities';
 import { serializeToolCallArguments } from './tool-call';
@@ -26,6 +33,8 @@ export interface CachedConnector {
   connected: boolean;
   chunks: number;
   auth_type: string;
+  /** Non-secret connector settings used for the list subtitle. */
+  details?: Record<string, unknown> | null;
 }
 
 export interface AgentEvent {
@@ -101,8 +110,67 @@ function loadConversations(): ConversationStore {
   }
 }
 
+// ── cross-device sync ─────────────────────────────────────────────────
+// Every conversation is also written to the server so the same history is
+// visible on the other devices. Writes are debounced: streaming updates touch
+// the conversation on every token.
+const syncedUpdatedAt = new Map<string, number>();
+const pendingSyncIds = new Set<string>();
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Default retention window, matching the server-side default. */
+export const DEFAULT_RETENTION_DAYS = 7;
+
+function stampDevice(store: ConversationStore): void {
+  const device = getDeviceIdentity();
+  for (const conversation of Object.values(store.conversations)) {
+    if (!conversation.deviceId) {
+      conversation.deviceId = device.id;
+      conversation.deviceName = device.name;
+    }
+    if (conversation.retentionDays === undefined) {
+      conversation.retentionDays = DEFAULT_RETENTION_DAYS;
+    }
+  }
+}
+
+function queueConversationSync(conversations: Record<string, Conversation>): void {
+  for (const conversation of Object.values(conversations)) {
+    if (syncedUpdatedAt.get(conversation.id) === conversation.updatedAt) continue;
+    pendingSyncIds.add(conversation.id);
+  }
+  if (pendingSyncIds.size === 0) return;
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    void flushConversationSync();
+  }, 1200);
+}
+
+async function flushConversationSync(): Promise<void> {
+  syncTimer = null;
+  const ids = Array.from(pendingSyncIds);
+  pendingSyncIds.clear();
+  const store = loadConversations();
+  const device = getDeviceIdentity();
+  for (const id of ids) {
+    const conversation = store.conversations[id];
+    if (!conversation) continue;
+    conversation.deviceId = device.id;
+    conversation.deviceName = device.name;
+    const updatedAt = conversation.updatedAt;
+    try {
+      await putServerConversation(conversation);
+      syncedUpdatedAt.set(id, updatedAt);
+    } catch {
+      // Offline or server unreachable: the next save retries this chat.
+    }
+  }
+}
+
 function saveConversations(store: ConversationStore): void {
+  stampDevice(store);
   localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(store));
+  queueConversationSync(store.conversations);
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -212,6 +280,10 @@ interface AppState {
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
+  /** Pull conversations written by other devices into this browser. */
+  mergeServerConversations: () => Promise<void>;
+  /** Change how long one conversation is kept (0 = forever). */
+  setConversationRetention: (id: string, days: number | null) => void;
   loadMessages: (conversationId: string | null) => void;
   addMessage: (conversationId: string, message: ChatMessage) => void;
   updateLastAssistant: (
@@ -406,6 +478,11 @@ export const useAppStore = create<AppState>((set, get) => {
         store.activeId = remaining.length > 0 ? remaining[0] : null;
       }
       saveConversations(store);
+      syncedUpdatedAt.delete(id);
+      pendingSyncIds.delete(id);
+      deleteServerConversation(id).catch(() => {
+        // Offline: the server copy stays until the retention window expires.
+      });
       const convList = Object.values(store.conversations).sort(
         (a, b) => b.updatedAt - a.updatedAt,
       );
@@ -417,6 +494,89 @@ export const useAppStore = create<AppState>((set, get) => {
         activeId: store.activeId,
         messages: activeConv ? activeConv.messages : [],
       });
+    },
+
+    mergeServerConversations: async () => {
+      let server: Conversation[] = [];
+      try {
+        server = await fetchServerConversations();
+      } catch {
+        return;
+      }
+
+      const store = loadConversations();
+      const device = getDeviceIdentity();
+      let changed = false;
+
+      // Conversations created before this feature existed have no device tag.
+      for (const conversation of Object.values(store.conversations)) {
+        if (!conversation.deviceId) {
+          conversation.deviceId = device.id;
+          conversation.deviceName = device.name;
+          changed = true;
+        }
+      }
+
+      // Newest copy wins, so a chat written elsewhere shows up here and a
+      // local edit is never silently overwritten by an older server copy.
+      for (const remote of server) {
+        const local = store.conversations[remote.id];
+        if (!local || remote.updatedAt > local.updatedAt) {
+          store.conversations[remote.id] = { ...remote };
+          changed = true;
+        }
+        syncedUpdatedAt.set(remote.id, remote.updatedAt);
+      }
+
+      if (!changed) return;
+
+      saveConversations(store);
+      const conversations = Object.values(store.conversations).sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      );
+      const activeId = get().activeId;
+      const active = activeId ? store.conversations[activeId] : null;
+      set({
+        conversations,
+        messages: activeId ? (active ? active.messages : []) : get().messages,
+      });
+    },
+
+    setConversationRetention: (id: string, days: number | null) => {
+      const store = loadConversations();
+      const conversation = store.conversations[id];
+      if (!conversation) return;
+
+      const retention = days === null ? DEFAULT_RETENTION_DAYS : days;
+      conversation.retentionDays = retention;
+      conversation.expiresAt =
+        retention === 0 ? null : conversation.updatedAt + retention * 86400000;
+      saveConversations(store);
+      set({
+        conversations: Object.values(store.conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      });
+
+      setServerConversationRetention(id, days)
+        .then((updated) => {
+          if (!updated) return;
+          const fresh = loadConversations();
+          const target = fresh.conversations[id];
+          if (!target) return;
+          target.retentionDays = updated.retentionDays;
+          target.expiresAt = updated.expiresAt ?? null;
+          // Persist without re-queueing a content sync for a mere setting.
+          localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(fresh));
+          set({
+            conversations: Object.values(fresh.conversations).sort(
+              (a, b) => b.updatedAt - a.updatedAt,
+            ),
+          });
+        })
+        .catch(() => {
+          // Retention stays local until the server is reachable again.
+        });
     },
 
     loadMessages: (conversationId: string | null) => {
