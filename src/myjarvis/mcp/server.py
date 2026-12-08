@@ -158,6 +158,34 @@ class MCPServer:
         except ImportError:
             pass
 
+        # Proxmox guest management tools
+        try:
+            from myjarvis.tools.proxmox_vm import (
+                ProxmoxListGuestsTool,
+                ProxmoxVmShutdownTool,
+                ProxmoxVmStartTool,
+                ProxmoxVmStopTool,
+            )
+
+            _tool_classes.extend(
+                [
+                    ProxmoxListGuestsTool,
+                    ProxmoxVmStartTool,
+                    ProxmoxVmStopTool,
+                    ProxmoxVmShutdownTool,
+                ]
+            )
+        except ImportError:
+            pass
+
+        # Operational status report (mail + Proxmox)
+        try:
+            from myjarvis.tools.status_report import StatusReportTool
+
+            _tool_classes.append(StatusReportTool)
+        except ImportError:
+            pass
+
         # Channel MCP tools
         try:
             from myjarvis.tools.channel_tools import (

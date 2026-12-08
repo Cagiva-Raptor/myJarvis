@@ -193,4 +193,14 @@ try:
 except ImportError:
     pass
 
+try:
+    import myjarvis.tools.proxmox_vm  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.status_report  # noqa: F401
+except ImportError:
+    pass
+
 __all__ = ["BaseTool", "ToolExecutor", "ToolSpec"]

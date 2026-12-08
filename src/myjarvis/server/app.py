@@ -24,6 +24,8 @@ from myjarvis.server.comparison import comparison_router
 from myjarvis.server.connectors_router import create_connectors_router
 from myjarvis.server.dashboard import dashboard_router
 from myjarvis.server.digest_routes import create_digest_router
+from myjarvis.server.email_router import router as email_router
+from myjarvis.server.mailbox_router import router as mailbox_router
 from myjarvis.server.research_router import router as research_router
 from myjarvis.server.routes import router
 from myjarvis.server.upload_router import router as upload_router
@@ -480,6 +482,8 @@ def create_app(
     app.include_router(create_connectors_router())
     app.include_router(create_digest_router())
     app.include_router(upload_router)
+    app.include_router(email_router)
+    app.include_router(mailbox_router)
     app.include_router(research_router)
     app.include_router(analytics_router)
     include_all_routes(app)
@@ -500,6 +504,31 @@ def create_app(
             _ensure_connectors_registered()
         except Exception:
             logger.debug("Dynamic connector restore failed", exc_info=True)
+
+        # Reconcile the mail index against each account's live INBOX so
+        # messages trashed/moved outside Jarvis disappear from the Context
+        # Field. Runs in the background to keep startup responsive.
+        try:
+            import threading
+
+            from myjarvis.server.email_router import (
+                reconcile_all_mail_accounts,
+            )
+
+            threading.Thread(
+                target=reconcile_all_mail_accounts, daemon=True, name="mail-reconcile"
+            ).start()
+        except Exception:
+            logger.debug("Mail reconcile startup hook failed", exc_info=True)
+
+        # Catalogue unread mail (category, priority, reply expectation) in the
+        # background so the inbox and status report are ready when asked.
+        try:
+            from myjarvis.mail_intel import start_background_scanner
+
+            start_background_scanner()
+        except Exception:
+            logger.debug("Mail intel startup hook failed", exc_info=True)
 
     # Add security headers middleware
     try:

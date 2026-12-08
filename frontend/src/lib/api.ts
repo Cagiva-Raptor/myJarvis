@@ -1179,6 +1179,195 @@ export async function searchMemory(query: string, topK: number = 5): Promise<Mem
   return data.results;
 }
 
+export interface ArchivedEmail {
+  docId: string;
+  subject: string;
+  from: string;
+  date: string;
+  body: string;
+  url: string;
+  source: string;
+  /** The indexing account exposes IMAP write actions for this message. */
+  actionable: boolean;
+}
+
+export type ArchivedMailAction = 'read' | 'trash';
+
+/** Mark an archived mail read, or move it to Trash, in its own mailbox. */
+export async function actOnEmail(
+  docId: string,
+  action: ArchivedMailAction,
+): Promise<string> {
+  const res = await apiFetch('/v1/emails/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ doc_id: docId, action }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Mail action failed'));
+  return String(data?.message ?? 'Done');
+}
+
+/** Mail from the local connector index that involves one address. */
+export async function fetchEmailsForAddress(
+  address: string,
+  opts: { limit?: number; signal?: AbortSignal } = {},
+): Promise<ArchivedEmail[]> {
+  const params = new URLSearchParams({ address });
+  if (opts.limit) params.set('limit', String(opts.limit));
+  const res = await apiFetch(`/v1/emails?${params.toString()}`, { signal: opts.signal });
+  if (!res.ok) throw new Error('Could not load mail for this address');
+  const data = await res.json();
+  const messages = Array.isArray(data?.messages) ? data.messages : [];
+  return messages.map(
+    (message: Record<string, unknown>): ArchivedEmail => ({
+      docId: String(message.doc_id ?? ''),
+      subject: String(message.subject ?? ''),
+      from: String(message.from ?? ''),
+      date: String(message.date ?? ''),
+      body: String(message.body ?? ''),
+      url: String(message.url ?? ''),
+      source: String(message.source ?? ''),
+      actionable: message.actionable === true,
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Inbox (catalogued unread mail + archive/black-hole/unsubscribe actions)
+// ---------------------------------------------------------------------------
+
+export interface InboxMail {
+  account: string;
+  uid: string;
+  subject: string;
+  sender: string;
+  sender_addr: string;
+  date: string;
+  date_ts: number;
+  category: string;
+  priority: string;
+  reply_expected: boolean;
+  reply_state: string;
+  unsub_url: string;
+  unsub_mailto: string;
+}
+
+export interface InboxAccount {
+  id: string;
+  email: string;
+  unread: number;
+  catalogued: number;
+  needs_reply: number;
+  items: InboxMail[];
+}
+
+export interface InboxSnapshot {
+  accounts: InboxAccount[];
+  total_unread: number;
+  scanned_at: number;
+  errors?: { account: string; error: string }[];
+  busy?: boolean;
+}
+
+function mapInbox(data: Record<string, unknown>): InboxSnapshot {
+  const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  return {
+    total_unread: Number(data.total_unread ?? 0),
+    scanned_at: Number(data.scanned_at ?? 0),
+    busy: data.busy === true,
+    errors: Array.isArray(data.errors)
+      ? (data.errors as { account: string; error: string }[])
+      : undefined,
+    accounts: accounts.map((raw) => {
+      const account = raw as Record<string, unknown>;
+      const items = Array.isArray(account.items) ? account.items : [];
+      return {
+        id: String(account.id ?? ''),
+        email: String(account.email ?? ''),
+        unread: Number(account.unread ?? 0),
+        catalogued: Number(account.catalogued ?? items.length),
+        needs_reply: Number(account.needs_reply ?? 0),
+        items: items.map((entry) => {
+          const mail = entry as Record<string, unknown>;
+          return {
+            account: String(mail.account ?? ''),
+            uid: String(mail.uid ?? ''),
+            subject: String(mail.subject ?? '(geen onderwerp)'),
+            sender: String(mail.sender ?? ''),
+            sender_addr: String(mail.sender_addr ?? ''),
+            date: String(mail.date ?? ''),
+            date_ts: Number(mail.date_ts ?? 0),
+            category: String(mail.category ?? ''),
+            priority: String(mail.priority ?? ''),
+            reply_expected: mail.reply_expected === true,
+            reply_state: String(mail.reply_state ?? ''),
+            unsub_url: String(mail.unsub_url ?? ''),
+            unsub_mailto: String(mail.unsub_mailto ?? ''),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+export async function fetchInbox(): Promise<InboxSnapshot> {
+  const res = await apiFetch('/v1/mailbox');
+  if (!res.ok) throw new Error('Kon de inbox niet laden');
+  return mapInbox(await res.json());
+}
+
+export async function refreshInbox(): Promise<InboxSnapshot> {
+  const res = await apiFetch('/v1/mailbox/refresh', { method: 'POST' });
+  if (!res.ok) throw new Error('Kon de inbox niet verversen');
+  return mapInbox(await res.json());
+}
+
+export async function inboxAction(
+  account: string,
+  uid: string,
+  action: 'archive' | 'trash',
+): Promise<{ ok: boolean; message?: string; detail?: string }> {
+  const res = await apiFetch('/v1/mailbox/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ account, uid, action }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Actie mislukt'));
+  return data as { ok: boolean; message?: string; detail?: string };
+}
+
+export interface UnsubscribeInfo {
+  available: boolean;
+  url: string;
+  mailto: string;
+  trusted: boolean;
+  reason: string;
+}
+
+export async function inboxUnsubscribeInfo(account: string, uid: string): Promise<UnsubscribeInfo> {
+  const params = new URLSearchParams({ account, uid });
+  const res = await apiFetch(`/v1/mailbox/unsubscribe?${params.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Geen uitschrijfinfo'));
+  return data as UnsubscribeInfo;
+}
+
+export async function inboxUnsubscribe(
+  account: string,
+  uid: string,
+): Promise<{ ok: boolean; detail?: string; address?: string; mode?: string }> {
+  const res = await apiFetch('/v1/mailbox/unsubscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ account, uid }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Uitschrijven mislukt'));
+  return data as { ok: boolean; detail?: string; address?: string; mode?: string };
+}
+
 export async function storeMemory(content: string, metadata?: Record<string, unknown>): Promise<void> {
   const res = await apiFetch(`/v1/memory/store`, {
     method: 'POST',

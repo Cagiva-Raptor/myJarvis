@@ -13,7 +13,7 @@ import imaplib
 import logging
 import re
 import ssl
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
 from imaplib import IMAP4
@@ -115,6 +115,12 @@ def _html_to_text(html: str) -> str:
     return _convert(html)
 
 
+def _address_of(sender: str) -> str:
+    """Extract the bare address from a From header value."""
+    match = re.search(r"[\w.+-]+@[\w.-]+\.\w+", sender or "")
+    return match.group(0).lower() if match else (sender or "").strip().lower()
+
+
 def _parse_date(msg: email_lib.message.Message) -> datetime:
     """Parse the Date header, falling back to now."""
     date_str = msg.get("Date", "")
@@ -124,6 +130,91 @@ def _parse_date(msg: email_lib.message.Message) -> datetime:
         return parsedate_to_datetime(date_str)
     except Exception:
         return datetime.now()
+
+
+# Mailbox names that serve as Trash/Archive/Sent when a server omits the
+# matching special-use flag (one.com sets none of them).
+_TRASH_MAILBOX_NAMES = (
+    "trash",
+    "bin",
+    "deleted",
+    "deleted items",
+    "deleted messages",
+    "prullenbak",
+    "papierkorb",
+    "corbeille",
+    "papelera",
+)
+
+_SENT_MAILBOX_NAMES = (
+    "sent",
+    "sent items",
+    "sent mail",
+    "sent messages",
+    "verzonden",
+    "verzonden items",
+    "gesendet",
+    "envoyés",
+    "enviados",
+)
+
+_ARCHIVE_MAILBOX_NAMES = (
+    "archive",
+    "archief",
+    "all mail",
+    "alle berichten",
+    "archiv",
+    "archives",
+)
+
+_SPECIAL_MAILBOX_NAMES = {
+    "\\trash": _TRASH_MAILBOX_NAMES,
+    "\\sent": _SENT_MAILBOX_NAMES,
+    "\\archive": _ARCHIVE_MAILBOX_NAMES,
+    "\\all": ("all mail", "alle berichten") + _ARCHIVE_MAILBOX_NAMES,
+}
+
+# "1 (UID 42 ..." — the UID echoed in a FETCH response for a batch request.
+_FETCH_UID_RE = re.compile(rb"UID (\d+)")
+
+# A LIST row: (flags) <delimiter> <name>, where the delimiter and the name may
+# be quoted or a bare atom and NIL stands in for "no hierarchy delimiter".
+_LIST_ROW_RE = re.compile(
+    r'^\((?P<flags>[^)]*)\)\s+(?P<delim>NIL|"(?:[^"\\]|\\.)*")\s+'
+    r'(?P<name>"(?:[^"\\]|\\.)*"|.+?)\s*$',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _unquote_imap(value: str) -> str:
+    """Strip IMAP quoting and unescape a mailbox name."""
+    text = value.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
+    return text.replace("\\\\", "\\").replace('\\"', '"')
+
+
+def _quote_imap(value: str) -> str:
+    """Quote a mailbox name so it can be used as a COPY argument."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _mailbox_leaf(name: str) -> str:
+    """The last hierarchy segment of a mailbox name, lowercased."""
+    return re.split(r"[./\\]", name)[-1].strip().lower()
+
+
+def _parse_mailbox_list(rows) -> list[tuple[set[str], str]]:
+    """Parse IMAP LIST rows into (lowercased flags, mailbox name) pairs."""
+    parsed: list[tuple[set[str], str]] = []
+    for row in rows or []:
+        text = row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
+        match = _LIST_ROW_RE.match(text)
+        if not match:
+            continue
+        flags = {flag.lower() for flag in match.group("flags").split()}
+        parsed.append((flags, _unquote_imap(match.group("name"))))
+    return parsed
 
 
 def _read_uidvalidity(imap: imaplib.IMAP4) -> str:
@@ -389,7 +480,13 @@ class GmailIMAPConnector(BaseConnector):
             self._close_imap(imap)
 
     def _find_special_mailbox(self, imap: imaplib.IMAP4, flag: str) -> str:
-        """Return the mailbox name carrying an IMAP special-use *flag*."""
+        """Return the mailbox that acts as *flag* (``\\Trash``).
+
+        The special-use flag is authoritative, but not every server sets it:
+        one.com advertises no ``\\Trash`` at all and simply calls the folder
+        ``INBOX.Trash``. So when the flag is missing the mailbox is matched on
+        its last path segment instead.
+        """
         try:
             status, rows = imap.list()
         except Exception as exc:  # noqa: BLE001
@@ -397,24 +494,220 @@ class GmailIMAPConnector(BaseConnector):
             return ""
         if status != "OK" or not rows:
             return ""
-        for row in rows:
-            text = (
-                row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
-            )
-            match = re.match(
-                r'\((?P<flags>[^)]*)\)\s+"[^"]*"\s+"?(?P<name>.*?)"?\s*$',
-                text,
-            )
-            if match and flag in match.group("flags").split():
-                return match.group("name")
+
+        mailboxes = _parse_mailbox_list(rows)
+        wanted_flag = flag.lower()
+        for flags, name in mailboxes:
+            if wanted_flag in flags:
+                return name
+
+        fallbacks = _SPECIAL_MAILBOX_NAMES.get(wanted_flag, ())
+        for wanted in fallbacks:
+            for _, name in mailboxes:
+                if _mailbox_leaf(name) == wanted:
+                    return name
         return ""
+
+    @staticmethod
+    def _move_uid(imap: imaplib.IMAP4, uid: str, target: str) -> bool:
+        """Move one message to *target*: COPY, flag \\Deleted, UID EXPUNGE."""
+        status, _ = imap.uid("COPY", uid.encode(), _quote_imap(target))
+        if status != "OK":
+            logger.error("IMAP COPY to %s failed", target)
+            return False
+        status, _ = imap.uid("STORE", uid.encode(), "+FLAGS", "(\\Deleted)")
+        if status != "OK":
+            logger.error("IMAP STORE \\Deleted failed")
+            return False
+        # UID EXPUNGE removes only this message; a bare EXPUNGE would also
+        # delete anything another client flagged \Deleted in this mailbox.
+        expunged = "NO"
+        try:
+            expunged, _ = imap.uid("EXPUNGE", uid.encode())
+        except Exception as exc:  # noqa: BLE001 - servers without UIDPLUS
+            logger.debug("IMAP UID EXPUNGE unavailable: %s", exc)
+        if expunged != "OK":
+            imap.expunge()
+        return True
+
+    def archive(self, uid: str) -> bool:
+        """Archive a message (move it out of INBOX, keep it recoverable)."""
+        try:
+            imap = self._open_imap_rw()
+        except (IMAP4.error, OSError, ValueError) as exc:
+            logger.error("IMAP login failed: %s", exc)
+            return False
+        try:
+            target = self._find_special_mailbox(imap, "\\Archive")
+            if not target:
+                # Gmail exposes its archive as the \\All mailbox.
+                target = self._find_special_mailbox(imap, "\\All")
+            if not target:
+                status, _ = imap.create(_quote_imap("Archive"))
+                if status != "OK":
+                    logger.error("IMAP archive mailbox missing and CREATE failed")
+                    return False
+                target = "Archive"
+            return self._move_uid(imap, uid, target)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("IMAP archive failed: %s", exc)
+            return False
+        finally:
+            self._close_imap(imap)
+
+    def unread_overview(self, limit: int = 25) -> dict:
+        """Return the newest unread messages with the headers mail triage needs.
+
+        Read-only: the messages are fetched with BODY.PEEK, so they stay unread.
+        Header-only on purpose — classification and unsubscribe detection work
+        from From/Subject/List-Unsubscribe without downloading whole bodies.
+        """
+        fields = (
+            "FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE "
+            "LIST-UNSUBSCRIBE-POST PRECEDENCE TO"
+        )
+        imap = self._open_imap()
+        try:
+            uidvalidity = str(getattr(imap, _UIDVALIDITY_ATTRIBUTE, ""))
+            status, data = imap.uid("SEARCH", None, "UNSEEN")
+            if status != "OK":
+                raise IMAP4.error(f"IMAP UID SEARCH UNSEEN failed: {status}")
+            uids = list(data[0].split()) if data and data[0] else []
+            newest = list(reversed(uids))[: max(1, limit)]
+            headers = self._fetch_headers(imap, newest, fields)
+
+            items = []
+            for uid_bytes in newest:
+                uid_text = uid_bytes.decode("ascii", "replace")
+                raw = headers.get(uid_text)
+                if not raw:
+                    continue
+                message = email_lib.message_from_bytes(raw)
+                sender = _decode_header(message.get("From", ""))
+                items.append(
+                    {
+                        "uid": uid_text,
+                        "uidvalidity": uidvalidity,
+                        "subject": _decode_header(message.get("Subject", "")),
+                        "from": sender,
+                        "from_addr": _address_of(sender),
+                        "to": _decode_header(message.get("To", "")),
+                        "date": _decode_header(message.get("Date", "")),
+                        "date_ts": _parse_date(message).timestamp(),
+                        "message_id": _decode_header(message.get("Message-ID", "")),
+                        "list_unsubscribe": _decode_header(
+                            message.get("List-Unsubscribe", "")
+                        ),
+                        "list_unsubscribe_post": _decode_header(
+                            message.get("List-Unsubscribe-Post", "")
+                        ),
+                        "precedence": _decode_header(message.get("Precedence", "")),
+                    }
+                )
+            return {
+                "uidvalidity": uidvalidity,
+                "unread": len(uids),
+                "items": items,
+            }
+        finally:
+            self._close_imap(imap)
+
+    def _fetch_headers(
+        self, imap: imaplib.IMAP4, uids: List[bytes], fields: str
+    ) -> dict:
+        """Fetch HEADER.FIELDS for *uids* in batches; returns {uid: raw bytes}."""
+        records: dict = {}
+        for start in range(0, len(uids), 40):
+            chunk = uids[start : start + 40]
+            uid_set = ",".join(uid.decode("ascii", "replace") for uid in chunk)
+            status, data = imap.uid(
+                "FETCH", uid_set, f"(UID BODY.PEEK[HEADER.FIELDS ({fields})])"
+            )
+            if status != "OK":
+                logger.error("IMAP header FETCH failed: %s", status)
+                continue
+            for part in data or []:
+                if not (isinstance(part, tuple) and len(part) > 1):
+                    continue
+                prefix, payload = part[0], part[1]
+                if not isinstance(payload, bytes):
+                    continue
+                match = _FETCH_UID_RE.search(
+                    prefix if isinstance(prefix, bytes) else str(prefix).encode()
+                )
+                if match:
+                    records[match.group(1).decode("ascii", "replace")] = payload
+
+        # A server may answer a batch with individual responses; fetch any
+        # UID that did not come back on its own so no message is silently lost.
+        for uid in uids:
+            uid_text = uid.decode("ascii", "replace")
+            if uid_text in records:
+                continue
+            status, data = imap.uid(
+                "FETCH", uid_text, f"(BODY.PEEK[HEADER.FIELDS ({fields})])"
+            )
+            if status != "OK":
+                continue
+            for part in data or []:
+                if isinstance(part, tuple) and len(part) > 1:
+                    payload = part[1]
+                    if isinstance(payload, bytes):
+                        records[uid_text] = payload
+                        break
+        return records
+
+    def sent_index(self, days: int = 45) -> Optional[List[dict]]:
+        """Return headers of recent Sent messages, or None without a Sent box.
+
+        Used to tell whether a mail that expects an answer already got one.
+        """
+        try:
+            imap = self._open_imap_rw()
+        except (IMAP4.error, OSError, ValueError) as exc:
+            logger.error("IMAP login failed: %s", exc)
+            return None
+        try:
+            target = self._find_special_mailbox(imap, "\\Sent")
+            if not target:
+                logger.info("No Sent mailbox on this account; reply state unknown")
+                return None
+            status, _ = imap.select(_quote_imap(target), readonly=True)
+            if status != "OK":
+                return None
+            since = (datetime.now() - timedelta(days=max(1, days))).strftime(
+                "%d-%b-%Y"
+            )
+            status, data = imap.uid("SEARCH", None, f"(SINCE {since})")
+            if status != "OK" or not data or data[0] is None:
+                return []
+            uids = list(data[0].split())
+            headers = self._fetch_headers(imap, uids, "SUBJECT DATE TO")
+            sent = []
+            for uid in uids:
+                raw = headers.get(uid.decode("ascii", "replace"))
+                if not raw:
+                    continue
+                message = email_lib.message_from_bytes(raw)
+                sent.append(
+                    {
+                        "subject": _decode_header(message.get("Subject", "")),
+                        "to": _decode_header(message.get("To", "")),
+                        "date_ts": _parse_date(message).timestamp(),
+                    }
+                )
+            return sent
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Sent index failed: %s", exc)
+            return None
+        finally:
+            self._close_imap(imap)
 
     def trash(self, uid: str) -> bool:
         """Move a single message (by IMAP UID) to Trash (recoverable).
 
-        Copies the message to the mailbox flagged ``\\Trash`` and then removes
-        it from INBOX, so the move is reversible: Gmail keeps trashed mail for
-        about 30 days.
+        Copies the message to the Trash mailbox and then removes it from INBOX,
+        so the move is reversible: providers keep trashed mail for a while.
         """
         try:
             imap = self._open_imap_rw()
@@ -426,16 +719,7 @@ class GmailIMAPConnector(BaseConnector):
             if not target:
                 logger.error("IMAP trash mailbox not found")
                 return False
-            status, _ = imap.uid("COPY", uid.encode(), f'"{target}"')
-            if status != "OK":
-                logger.error("IMAP COPY to %s failed", target)
-                return False
-            status, _ = imap.uid("STORE", uid.encode(), "+FLAGS", "(\\Deleted)")
-            if status != "OK":
-                logger.error("IMAP STORE \\Deleted failed")
-                return False
-            imap.expunge()
-            return True
+            return self._move_uid(imap, uid, target)
         except Exception as exc:  # noqa: BLE001
             logger.error("IMAP trash failed: %s", exc)
             return False
@@ -588,6 +872,7 @@ class GmailIMAPConnector(BaseConnector):
                         "message_id": message_id,
                         "imap_uid": uid_text,
                         "imap_uidvalidity": uidvalidity,
+                        "account": self.connector_id,
                     },
                 )
         finally:
