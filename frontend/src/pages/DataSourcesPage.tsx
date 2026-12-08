@@ -1601,6 +1601,10 @@ function DataSourcesSection({
         </section>
       )}
 
+      {/* Adding accounts only makes sense on the Data Sources tab itself, not
+          when this section is scoped to the messaging connectors. */}
+      {!connectorIds && (
+        <>
       {/* Add another email (IMAP) — dynamic, unlimited accounts */}
       <section>
         <button
@@ -1640,6 +1644,8 @@ function DataSourcesSection({
           {addingProxmox ? 'Adding…' : '+ Add another Proxmox node'}
         </button>
       </section>
+        </>
+      )}
     </div>
   );
 }
