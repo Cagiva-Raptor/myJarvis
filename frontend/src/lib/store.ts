@@ -38,6 +38,23 @@ export interface AgentEvent {
 
 const CONVERSATIONS_KEY = 'myjarvis-conversations';
 const SETTINGS_KEY = 'myjarvis-settings';
+// Keys used before the OpenJarvis → myJarvis rename. Read once and copy over so
+// existing chats and preferences are not orphaned by the new names.
+const LEGACY_CONVERSATIONS_KEY = 'openjarvis-conversations';
+const LEGACY_SETTINGS_KEY = 'openjarvis-settings';
+
+function readWithLegacy(key: string, legacyKey: string): string | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return raw;
+    const legacy = localStorage.getItem(legacyKey);
+    if (!legacy) return null;
+    localStorage.setItem(key, legacy);
+    return legacy;
+  } catch {
+    return null;
+  }
+}
 
 interface ConversationStore {
   version: 1;
@@ -51,7 +68,7 @@ function generateId(): string {
 
 function loadConversations(): ConversationStore {
   try {
-    const raw = localStorage.getItem(CONVERSATIONS_KEY);
+    const raw = readWithLegacy(CONVERSATIONS_KEY, LEGACY_CONVERSATIONS_KEY);
     if (!raw) return { version: 1, conversations: {}, activeId: null };
     const parsed = JSON.parse(raw);
     if (parsed.version === 1) {
@@ -98,6 +115,10 @@ interface Settings {
   // frontend (#266). Empty = no auth header (keyless local default).
   apiKey: string;
   fontSize: 'small' | 'default' | 'large';
+  /** Text scale for the Context Field detail pane (1 = old size). */
+  contextFieldTextScale: number;
+  /** Slow light band that drifts down the backdrop; off saves GPU work. */
+  backgroundBeam: boolean;
   defaultModel: string;
   defaultAgent: string;
   temperature: number;
@@ -113,6 +134,8 @@ interface Settings {
   voiceAutoSend: boolean;
   /** Adds a system instruction so replies match the question's language. */
   replyInInputLanguage: boolean;
+  /** Show Google Drive as a data source (default off). */
+  googleDriveEnabled: boolean;
 }
 
 function loadSettings(): Settings {
@@ -121,6 +144,8 @@ function loadSettings(): Settings {
     apiUrl: '',
     apiKey: '',
     fontSize: 'default',
+    contextFieldTextScale: 1.75,
+    backgroundBeam: true,
     defaultModel: '',
     defaultAgent: '',
     temperature: 0.7,
@@ -132,9 +157,10 @@ function loadSettings(): Settings {
     speechLanguage: 'auto',
     voiceAutoSend: false,
     replyInInputLanguage: true,
+    googleDriveEnabled: false,
   };
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
+    const raw = readWithLegacy(SETTINGS_KEY, LEGACY_SETTINGS_KEY);
     if (!raw) return defaults;
     return { ...defaults, ...JSON.parse(raw) };
   } catch {
@@ -410,9 +436,10 @@ export const useAppStore = create<AppState>((set, get) => {
       conv.messages.push(message);
       conv.updatedAt = Date.now();
       if (message.role === 'user' && conv.title === 'New chat') {
+        const titleText = message.content.trim() || (message.images && message.images.length > 0 ? 'Image' : '');
         conv.title =
-          message.content.slice(0, 50) +
-          (message.content.length > 50 ? '...' : '');
+          titleText.slice(0, 50) +
+          (titleText.length > 50 ? '...' : '');
       }
       saveConversations(store);
       const conversations = Object.values(store.conversations).sort(

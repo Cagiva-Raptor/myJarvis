@@ -59,6 +59,7 @@ function InlineConnectForm({
       if (f.name === 'email') req.email = inputs.email;
       else if (f.name === 'password') req.password = inputs.password;
       else if (f.name === 'token') req.token = inputs.token;
+      else if (f.name === 'token_id') req.token_id = inputs.token_id;
       else if (f.name === 'path') req.path = inputs.path;
       else if (f.name === 'host' && inputs.host?.trim()) req.host = inputs.host.trim();
       else if (f.name === 'port' && inputs.port?.trim()) req.port = Number(inputs.port);
@@ -241,6 +242,31 @@ function GenericConnectPanel({
                 { name: 'location', placeholder: 'City, country (for example: Boston,US)', type: 'text' },
               ]
             : [{ name: 'token', placeholder: `${displayName} API token`, type: 'password' }]}
+          loading={loading}
+          disabled={disabled}
+          onSubmit={onConnect}
+        />
+      </div>
+    );
+  }
+
+  if (authType === 'proxmox') {
+    return (
+      <div>
+        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+          Connect a Proxmox VE node. Provide either an API token (recommended)
+          or a username + password.
+        </div>
+        <InlineConnectForm
+          fields={[
+            { name: 'host', placeholder: 'Host (e.g. 192.168.1.10)', type: 'text' },
+            { name: 'port', placeholder: 'Port', type: 'text', defaultValue: '8006', required: false },
+            { name: 'email', placeholder: 'Username (user@realm, e.g. root@pam)', type: 'text', required: false },
+            { name: 'token_id', placeholder: 'Token ID (e.g. jarvis)', type: 'text', required: false },
+            { name: 'token', placeholder: 'Token secret — or full user@realm!id=secret', type: 'password', required: false },
+            { name: 'password', placeholder: 'Password — alternative to a token', type: 'password', required: false },
+            { name: 'verify_ssl', placeholder: 'Verify SSL (true/false)', type: 'text', defaultValue: 'false', required: false },
+          ]}
           loading={loading}
           disabled={disabled}
           onSubmit={onConnect}
@@ -886,6 +912,7 @@ export function SyncStatusDisplay({
 function DataSourcesSection() {
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
+  const googleDriveEnabled = useAppStore((s) => s.settings.googleDriveEnabled);
   const connectors = cachedConnectors ?? [];
   const isFirstLoad = cachedConnectors === null;
   const [syncStatuses, setSyncStatuses] = useState<Record<string, SyncStatus>>({});
@@ -894,6 +921,7 @@ function DataSourcesSection() {
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [disconnectError, setDisconnectError] = useState<{ id: string; message: string } | null>(null);
   const [addingImap, setAddingImap] = useState(false);
+  const [addingProxmox, setAddingProxmox] = useState(false);
   const disconnectAbortRef = useRef<AbortController | null>(null);
 
   const loadConnectors = useCallback(async () => {
@@ -1075,13 +1103,26 @@ function DataSourcesSection() {
     }
   };
 
+  const handleAddProxmox = async () => {
+    if (addingProxmox || loading) return;
+    setAddingProxmox(true);
+    try {
+      await fetch(`${getBase()}/v1/connectors/proxmox/create`, { method: 'POST' });
+      await loadConnectors();
+    } catch (err: any) {
+      setConnectError(err?.message || 'Failed to add Proxmox node');
+    } finally {
+      setAddingProxmox(false);
+    }
+  };
+
   // Merge the OAuth Gmail (`gmail`) and IMAP Gmail (`gmail_imap`) backend
   // connectors into a single user-facing Gmail card. IMAP is the default
   // flow (no Google Cloud setup needed); OAuth lives behind an "Advanced"
   // disclosure when the card is expanded. If both happen to be connected,
   // keep whichever has more indexed chunks so the active source still
   // surfaces its sync state.
-  const unifiedConnectors = (() => {
+  const unifiedConnectorsRaw = (() => {
     const gmail = connectors.find((c) => c.connector_id === 'gmail');
     const gmailImap = connectors.find((c) => c.connector_id === 'gmail_imap');
     if (!gmail || !gmailImap) return connectors;
@@ -1098,6 +1139,9 @@ function DataSourcesSection() {
     // Neither connected — show only the IMAP card as the default flow.
     return connectors.filter((c) => c.connector_id !== 'gmail');
   })();
+  const unifiedConnectors = googleDriveEnabled
+    ? unifiedConnectorsRaw
+    : unifiedConnectorsRaw.filter((c) => c.connector_id !== 'gdrive');
 
   const connected = unifiedConnectors.filter((c) => c.connected);
   const notConnectedBase = unifiedConnectors.filter((c) => !c.connected);
@@ -1399,6 +1443,26 @@ function DataSourcesSection() {
           }}
         >
           {addingImap ? 'Adding…' : '+ Add another email (IMAP)'}
+        </button>
+      </section>
+
+      {/* Add another Proxmox node — dynamic, unlimited nodes */}
+      <section>
+        <button
+          onClick={handleAddProxmox}
+          disabled={addingProxmox || loading}
+          style={{
+            width: '100%', padding: '10px 14px',
+            background: 'transparent',
+            color: 'var(--color-accent)',
+            border: '1px dashed var(--color-border)',
+            borderRadius: 6,
+            fontSize: 12, fontWeight: 600,
+            cursor: addingProxmox || loading ? 'default' : 'pointer',
+            opacity: addingProxmox || loading ? 0.5 : 1,
+          }}
+        >
+          {addingProxmox ? 'Adding…' : '+ Add another Proxmox node'}
         </button>
       </section>
     </div>

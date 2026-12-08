@@ -74,6 +74,61 @@ def _register_imap_connector(n: int) -> str:
     return new_id
 
 
+def _register_proxmox_connector(n: int) -> str:
+    """Register a dynamically-numbered Proxmox connector for node *n*.
+
+    Idempotent: returns the connector id without re-registering when the key
+    is already present.
+    """
+    from myjarvis.core.registry import ConnectorRegistry
+
+    new_id = f"proxmox_{n}"
+    if ConnectorRegistry.contains(new_id):
+        return new_id
+
+    from myjarvis.connectors.proxmox import ProxmoxConnector
+    from myjarvis.core.config import DEFAULT_CONFIG_DIR
+
+    creds_path = str(DEFAULT_CONFIG_DIR / "connectors" / f"{new_id}.json")
+
+    def _init(self, *args, **kwargs):
+        kwargs.setdefault("config_path", creds_path)
+        ProxmoxConnector.__init__(self, *args, **kwargs)
+
+    new_cls = type(
+        f"ProxmoxConnector_{n}",
+        (ProxmoxConnector,),
+        {
+            "connector_id": new_id,
+            "display_name": f"Proxmox VE #{n}",
+            "__init__": _init,
+        },
+    )
+    ConnectorRegistry.register_value(new_id, new_cls)
+    return new_id
+
+
+def _discover_persisted_proxmox_connectors() -> None:
+    """Re-register dynamic Proxmox connectors from existing proxmox_N.json files."""
+    try:
+        from myjarvis.core.config import DEFAULT_CONFIG_DIR
+
+        files = list((DEFAULT_CONFIG_DIR / "connectors").glob("proxmox_*.json"))
+    except Exception:
+        return
+    for path in files:
+        suffix = path.stem[len("proxmox_") :]
+        if not suffix.isdigit():
+            continue
+        n = int(suffix)
+        if n < 2:
+            continue
+        try:
+            _register_proxmox_connector(n)
+        except Exception:
+            pass
+
+
 def _discover_persisted_imap_connectors() -> None:
     """Re-register dynamic IMAP connectors from existing imap_N.json files.
 
@@ -144,6 +199,7 @@ def _ensure_connectors_registered() -> None:
     # Re-register dynamically-created IMAP accounts from their credentials
     # files so they survive a server restart.
     _discover_persisted_imap_connectors()
+    _discover_persisted_proxmox_connectors()
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +215,10 @@ try:
 
         path: Optional[str] = None
         token: Optional[str] = None
+        # Optional Proxmox API-token id, so the UI can collect user, token id
+        # and secret separately and let the backend assemble
+        # ``user@realm!tokenid=secret``.
+        token_id: Optional[str] = None
         code: Optional[str] = None
         email: Optional[str] = None
         password: Optional[str] = None
@@ -206,6 +266,17 @@ def create_connectors_router():
             _instances[connector_id] = cls()
         return _instances[connector_id]
 
+    def _connector_details(instance: Any) -> Optional[Dict[str, Any]]:
+        """Non-secret configuration clients may display or prefill."""
+        fn = getattr(instance, "public_config", None)
+        if not callable(fn):
+            return None
+        try:
+            data = fn()
+        except Exception:
+            return None
+        return data if isinstance(data, dict) and data else None
+
     def _connector_summary(connector_id: str, instance: Any) -> Dict[str, Any]:
         """Build the dict returned by GET /connectors."""
         chunks = 0
@@ -230,6 +301,7 @@ def create_connectors_router():
             "auth_type": getattr(instance, "auth_type", "unknown"),
             "connected": instance.is_connected(),
             "chunks": chunks,
+            "details": _connector_details(instance),
         }
 
     def _maybe_oauth_client_pair(
@@ -438,6 +510,20 @@ def create_connectors_router():
                         ),
                     ) as engine:
                         engine.sync(instance, cancel_event=cancel_event)
+                # After a successful (non-cancelled) sync, retire indexed mails
+                # that left this account's INBOX outside of Jarvis, so the
+                # Context Field stops showing trashed/moved messages.
+                if not cancel_event.is_set():
+                    try:
+                        from myjarvis.server.email_router import (
+                            reconcile_mail_account,
+                        )
+
+                        reconcile_mail_account(connector_id)
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "Mail reconcile failed for %s", connector_id, exc_info=True
+                        )
                 final_state = "cancelled" if cancel_event.is_set() else "complete"
                 logger.info("Sync %s for %s", final_state, connector_id)
                 _publish_sync_state(
@@ -524,6 +610,27 @@ def create_connectors_router():
         display = getattr(ConnectorRegistry.get(new_id), "display_name", new_id)
         return {"connector_id": new_id, "display_name": display}
 
+    @router.post("/proxmox/create")
+    @_serialized_async
+    async def create_proxmox_connector():
+        """Create a new, dynamically-numbered Proxmox connector instance."""
+        _ensure_connectors_registered()
+        from myjarvis.core.registry import ConnectorRegistry
+
+        nums = [1]
+        for k in ConnectorRegistry.keys():
+            if k == "proxmox":
+                continue
+            if k.startswith("proxmox_"):
+                suffix = k[len("proxmox_") :]
+                if suffix.isdigit():
+                    nums.append(int(suffix))
+        next_num = max(nums) + 1
+        new_id = _register_proxmox_connector(next_num)
+        _get_or_create(new_id)
+        display = getattr(ConnectorRegistry.get(new_id), "display_name", new_id)
+        return {"connector_id": new_id, "display_name": display}
+
     @router.get("")
     async def list_connectors():
         """List all registered connectors with their connection status."""
@@ -598,6 +705,7 @@ def create_connectors_router():
             "auth_url": auth_url,
             "mcp_tools": mcp_tools,
             "oauth_setup": oauth_setup,
+            "details": _connector_details(instance),
         }
 
     @router.post("/{connector_id}/connect")
@@ -708,6 +816,49 @@ def create_connectors_router():
                         status_code=400, detail="At least one RSS feed URL is required"
                     )
                 instance.configure(feeds)
+
+            elif connector_id == "proxmox" or connector_id.startswith("proxmox_"):
+                host = (req.host or "").strip()
+                if not host:
+                    # Allow host in config too
+                    host = ((req.config or {}).get("host") or "").strip()
+                if not host:
+                    raise HTTPException(
+                        status_code=400, detail="A Proxmox host is required"
+                    )
+                port = req.port or int((req.config or {}).get("port") or 8006)
+                verify_ssl = False
+                v = (req.config or {}).get("verify_ssl")
+                if isinstance(v, bool):
+                    verify_ssl = v
+                elif isinstance(v, str):
+                    verify_ssl = v.lower() in ("1", "true", "yes")
+                from myjarvis.connectors.proxmox import normalize_token
+
+                api_token = normalize_token(req.token or "")
+                username = (req.email or "").strip()
+                password = req.password or ""
+                token_id = (req.token_id or "").strip() or str(
+                    (req.config or {}).get("token_id") or ""
+                ).strip()
+                # Assemble a full token from separate pieces: the SECRET pasted
+                # alone plus USERNAME (user@realm) and TOKEN ID.
+                if token_id and username and api_token and "!" not in api_token:
+                    user_realm = username if "@" in username else f"{username}@pam"
+                    api_token = f"{user_realm}!{token_id}={api_token}"
+                if not api_token and not (username and password):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Provide either an API token or username+password",
+                    )
+                instance.configure(
+                    host=host,
+                    port=port,
+                    verify_ssl=verify_ssl,
+                    api_token=api_token,
+                    username=username,
+                    password=password,
+                )
 
             else:
                 # Generic: try to store token or credentials if the instance

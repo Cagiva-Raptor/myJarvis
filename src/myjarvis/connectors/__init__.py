@@ -142,3 +142,8 @@ try:
     import myjarvis.connectors.news_rss  # noqa: F401
 except ImportError:
     pass
+
+try:
+    import myjarvis.connectors.proxmox  # noqa: F401
+except ImportError:
+    pass

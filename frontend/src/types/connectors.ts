@@ -61,6 +61,8 @@ export interface SyncStatus {
 export interface ConnectRequest {
   path?: string;
   token?: string;
+  /** Optional Proxmox token id so user/token-id/secret can be entered separately. */
+  token_id?: string;
   code?: string;
   email?: string;
   password?: string;
