@@ -19,6 +19,7 @@ Gebruikersnaam in Sauron: **Jarvis**. OpenCode-sessies heten `Sauron - Jarvis`.
 | Web-UI lokaal | `http://127.0.0.1:8000/` |
 | Web-UI vanaf laptop | `https://mini-van-jurgen.tail3d6a66.ts.net:8000/` (Tailscale serve, **HTTPS-only**) |
 | Sauron-poort | `4112` (bridge start hier `opencode serve`) |
+| iOS-app (Xcode) | `/Users/jurgendictus/Projects/JarvisApp/JarvisApp.xcodeproj` |
 
 ## Repo en branch
 
