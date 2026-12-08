@@ -135,6 +135,27 @@ export function ChatArea() {
     }
   };
 
+  // The Context Field can jump to the message behind an entity node.
+  useEffect(() => {
+    const focusMessage = (event: Event) => {
+      const messageId = (event as CustomEvent<string>).detail;
+      if (!messageId || !listRef.current) return;
+      const target = listRef.current.querySelector<HTMLElement>(
+        `[data-message-id="${messageId.replace(/"/g, '\\"')}"]`,
+      );
+      if (!target) return;
+      shouldAutoScroll.current = false;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('context-focus');
+      // Force a reflow so re-selecting the same message replays the pulse.
+      void target.offsetWidth;
+      target.classList.add('context-focus');
+      window.setTimeout(() => target.classList.remove('context-focus'), 2400);
+    };
+    window.addEventListener('myjarvis-focus-message', focusMessage);
+    return () => window.removeEventListener('myjarvis-focus-message', focusMessage);
+  }, []);
+
   const isEmpty = messages.length === 0 && !isCurrentChatStreaming;
 
   return (

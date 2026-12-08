@@ -84,6 +84,7 @@ function useResearchCorpusSync(enabled: boolean): {
 export function InputArea() {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Array<{ name: string; content: string }>>([]);
+  const [imageAttachments, setImageAttachments] = useState<Array<{ name: string; dataUrl: string }>>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -146,7 +147,7 @@ export function InputArea() {
     prevModelRef.current = selectedModel;
   }, [selectedModel, streamState.isStreaming, resetStream]);
 
-  const hasText = input.trim().length > 0;
+  const hasText = input.trim().length > 0 || imageAttachments.length > 0;
   // Typed text and voice input are alternatives, not a pair: an empty composer
   // shows the mic, typing swaps it for send, and the mic stays while recording
   // or transcribing so the recording can be stopped.
@@ -190,8 +191,13 @@ export function InputArea() {
         .join('\n\n');
       combined = combined ? `${combined}\n\n${blocks}` : blocks;
     }
-    const content = combined.trim();
-    if (!content || streamState.isStreaming) return;
+    const imageList = imageAttachments.map((a) => {
+      const idx = a.dataUrl.indexOf(',');
+      return idx >= 0 ? a.dataUrl.slice(idx + 1) : a.dataUrl;
+    });
+    const content = combined.trim() || (imageList.length > 0 ? '' : '');
+    if (!content && imageList.length === 0) return;
+    if (streamState.isStreaming) return;
     if (!selectedModel) {
       toast.error('Pick a model first (⌘K)');
       return;
@@ -199,6 +205,7 @@ export function InputArea() {
 
     setInput('');
     setAttachments([]);
+    setImageAttachments([]);
 
     let convId = activeId;
     if (!convId) {
@@ -210,6 +217,7 @@ export function InputArea() {
       role: 'user',
       content,
       timestamp: Date.now(),
+      images: imageList.length > 0 ? imageList : undefined,
     };
     addMessage(convId, userMsg);
 
@@ -222,9 +230,10 @@ export function InputArea() {
 
     // Build API messages before adding assistant placeholder
     const currentMessages = useAppStore.getState().messages;
-    const apiMessages: Array<{ role: string; content: string }> = currentMessages.map((m) => ({
+    const apiMessages: Array<{ role: string; content: string; images?: string[] }> = currentMessages.map((m) => ({
       role: m.role,
       content: m.content,
+      images: m.images,
     }));
     if (replyInInputLanguage && detectedLanguage) {
       apiMessages.unshift({
@@ -612,12 +621,26 @@ export function InputArea() {
     e.target.value = '';
 
     const textTypes = new Set(['.txt', '.md', '.csv']);
+    const imageTypes = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
     const binary: File[] = [];
     const inline: Array<{ name: string; content: string }> = [];
+    const images: Array<{ name: string; dataUrl: string }> = [];
 
     for (const f of picked) {
       const ext = f.name.includes('.') ? '.' + f.name.split('.').pop()!.toLowerCase() : '';
-      if (textTypes.has(ext)) {
+      if (imageTypes.has(ext) || f.type.startsWith('image/')) {
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(f);
+          });
+          images.push({ name: f.name, dataUrl });
+        } catch {
+          toast.error(`Could not read ${f.name}`);
+        }
+      } else if (textTypes.has(ext)) {
         try {
           const raw = await f.text();
           const text = raw.length > 50000 ? raw.slice(0, 50000) + '\n…[truncated]' : raw;
@@ -654,10 +677,43 @@ export function InputArea() {
     if (inline.length > 0) {
       setAttachments((prev) => [...prev, ...inline]);
     }
+    if (images.length > 0) {
+      setImageAttachments((prev) => [...prev, ...images]);
+    }
   }, []);
 
   return (
     <div className="px-4 pb-4 pt-2" style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}>
+      {imageAttachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {imageAttachments.map((a, i) => (
+            <span
+              key={i}
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-xs"
+              style={{
+                background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
+                color: 'var(--color-text)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              <img
+                src={a.dataUrl}
+                alt={a.name}
+                className="h-10 w-10 object-cover rounded"
+              />
+              <span className="truncate max-w-[120px]">{a.name}</span>
+              <button
+                type="button"
+                onClick={() => setImageAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+                className="ml-0.5 opacity-60 hover:opacity-100"
+                aria-label={`Remove ${a.name}`}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2">
           {attachments.map((a, i) => (
@@ -700,7 +756,7 @@ export function InputArea() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".txt,.md,.csv,.pdf,.docx"
+        accept=".txt,.md,.csv,.pdf,.docx,image/*"
         className="hidden"
         onChange={handleFileChange}
       />

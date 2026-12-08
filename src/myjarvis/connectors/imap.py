@@ -196,6 +196,9 @@ class IMAPConnector(GmailIMAPConnector):
 
     connector_id = "imap"
     display_name = "Email (IMAP)"
+    # Generic IMAP accounts index under their own connector id (see sync()),
+    # not under the shared 'gmail' source used by GmailIMAPConnector.
+    indexed_sources = ()
     _default_imap_host = ""
 
     def __init__(
@@ -275,6 +278,8 @@ class IMAPConnector(GmailIMAPConnector):
             doc.doc_id = doc.doc_id.replace("gmail:", f"{self.connector_id}:", 1)
             # A generic mailbox must not link every result to Gmail.
             doc.url = ""
+            if isinstance(doc.metadata, dict):
+                doc.metadata["account"] = self.connector_id
             yield doc
 
     def mcp_tools(self) -> list:

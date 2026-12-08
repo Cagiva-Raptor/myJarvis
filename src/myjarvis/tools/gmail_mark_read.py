@@ -21,9 +21,11 @@ class GmailMarkReadTool(BaseTool):
         return ToolSpec(
             name="gmail_mark_read",
             description=(
-                "Mark a Gmail email as read (\\Seen flag) via IMAP. "
-                "Use the 'uid' from a digest_collect result (the 'uid=' field). "
-                "Account defaults to 'gmail_imap'."
+                "Mark an email as read (\\Seen flag) via IMAP. Use the 'uid' and "
+                "the account from a digest_collect or knowledge_search result "
+                "(the 'uid=' field and the mail's source/account id). Works for "
+                "every connected IMAP account, not just Gmail. Account defaults "
+                "to 'gmail_imap'."
             ),
             parameters={
                 "type": "object",
@@ -35,7 +37,10 @@ class GmailMarkReadTool(BaseTool):
                     "account": {
                         "type": "string",
                         "description": (
-                            "Connector ID: 'gmail_imap' (default) or 'gmail_imap_2'."
+                            "Connector ID of the account that holds the mail: "
+                            "'gmail_imap' (default), 'gmail_imap_2', 'imap', "
+                            "'imap_2' … 'imap_5', or 'outlook'. Use the source id "
+                            "shown with the mail, never a guess."
                         ),
                         "default": "gmail_imap",
                     },

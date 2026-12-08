@@ -82,14 +82,22 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0 }: Jarvis
   const warm = 'var(--color-accent-amber)';
 
   // 3D-rotatie van de sphere (tumbling in alle richtingen).
+  //
+  // Every frame re-renders the whole geodesic wireframe, so it runs at ~30fps
+  // instead of the display refresh rate and skips work while the tab is
+  // hidden. The tumble reads the same; the SVG work is halved.
   const [t, setT] = useState(0);
   useEffect(() => {
+    const FRAME_MS = 33;
     let raf = 0;
     let start: number | null = null;
+    let last = 0;
     const step = (now: number) => {
-      if (start === null) start = now;
-      setT((now - start) / 1000);
       raf = requestAnimationFrame(step);
+      if (start === null) start = now;
+      if (document.hidden || now - last < FRAME_MS) return;
+      last = now;
+      setT((now - start) / 1000);
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);

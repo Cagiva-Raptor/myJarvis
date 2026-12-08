@@ -169,8 +169,9 @@ class KnowledgeStore(MemoryBackend):
 
             secure_create(Path(self._db_path))
 
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout=30000;")
         self._setup()
 
     def __enter__(self) -> "KnowledgeStore":

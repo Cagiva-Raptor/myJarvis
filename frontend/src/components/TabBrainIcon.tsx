@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useAppStore } from '../lib/store';
 
 const FRAME_MS = 125;
@@ -14,11 +14,18 @@ function setFavicon(href: string) {
   document.head.appendChild(link);
 }
 
+/**
+ * Animates the tab favicon while Jarvis is listening or answering.
+ *
+ * The animation used to run forever, swapping and decoding twelve SVGs eight
+ * times a second even on a completely idle tab. That kept the browser busy for
+ * nothing, so the idle state now paints one static frame and stops the timer.
+ */
 export function TabBrainIcon() {
   const voiceState = useAppStore((s) => s.voiceState);
   const isStreaming = useAppStore((s) => s.streamState.isStreaming);
-  const stateRef = useRef<BrainState>('idle');
-  stateRef.current =
+
+  const state: BrainState =
     isStreaming || voiceState === 'transcribing'
       ? 'answering'
       : voiceState === 'recording'
@@ -26,12 +33,21 @@ export function TabBrainIcon() {
         : 'idle';
 
   useEffect(() => {
+    if (state === 'idle') {
+      setFavicon('/brain/idle-0.svg');
+      return;
+    }
+
     let frame = 0;
     let timer: number | undefined;
 
     const tick = () => {
-      setFavicon(`/brain/${stateRef.current}-${frame}.svg`);
-      frame = (frame + 1) % FRAMES;
+      // Hidden tabs are throttled by the browser anyway; don't queue work that
+      // only becomes visible again much later.
+      if (!document.hidden) {
+        setFavicon(`/brain/${state}-${frame}.svg`);
+        frame = (frame + 1) % FRAMES;
+      }
       timer = window.setTimeout(tick, FRAME_MS);
     };
     tick();
@@ -39,7 +55,7 @@ export function TabBrainIcon() {
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, []);
+  }, [state]);
 
   return null;
 }

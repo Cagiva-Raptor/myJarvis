@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router';
 import {
   Palette,
   Globe,
@@ -21,6 +22,7 @@ import {
 import { useAppStore, type ThemeMode } from '../lib/store';
 import {
   checkHealth,
+  getBase,
   fetchSpeechHealth,
   fetchTtsHealth,
   getMemoryStats,
@@ -232,6 +234,37 @@ type MemoryStatus =
   | { kind: 'loading' }
   | { kind: 'ready'; stats: MemoryStats }
   | { kind: 'error'; message: string };
+
+export function ProxmoxStatusRow() {
+  const [info, setInfo] = useState<{ connected: boolean; host?: string; port?: number } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`${getBase()}/v1/connectors`)
+      .then((r) => r.json())
+      .then((data: { connectors?: Array<{ connector_id: string; connected: boolean; details?: { host?: string; port?: number } }> }) => {
+        if (!alive) return;
+        const nodes = (data?.connectors ?? []).filter((c) => String(c.connector_id).startsWith('proxmox'));
+        const first = nodes.find((c) => c.connected) ?? nodes[0];
+        if (!first) { setInfo(null); return; }
+        setInfo({ connected: Boolean(first.connected), host: first.details?.host, port: first.details?.port });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const target = info?.host ? `${info.host}${info.port ? `:${info.port}` : ''}` : '';
+  return (
+    <div className="flex items-center gap-3">
+      <span className="text-xs" style={{ color: info?.connected ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}>
+        {info?.connected ? `Connected${target ? ` \u00b7 ${target}` : ''}` : 'Not connected'}
+      </span>
+      <Link to="/data-sources" className="text-xs underline" style={{ color: 'var(--color-accent)' }}>
+        Manage
+      </Link>
+    </div>
+  );
+}
 
 export function MemoryStatusRow({
   status,
@@ -515,6 +548,60 @@ export function SettingsPage() {
                 <option value="large">Large</option>
               </select>
             </SettingRow>
+            <SettingRow
+              label="Context Field text size"
+              description="Size of the labels, snippets and mail bodies in the Context Field detail pane"
+            >
+              <div className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min={1}
+                  max={2.5}
+                  step={0.05}
+                  value={settings.contextFieldTextScale}
+                  aria-label="Context Field text size"
+                  onChange={(e) => {
+                    updateSettings({ contextFieldTextScale: Number(e.target.value) });
+                    showSaved();
+                  }}
+                  className="cursor-pointer"
+                  style={{ width: 140, accentColor: 'var(--color-accent)' }}
+                />
+                <span
+                  className="text-sm tabular-nums"
+                  style={{ color: 'var(--color-text-secondary)', minWidth: 44, textAlign: 'right' }}
+                >
+                  {Math.round(settings.contextFieldTextScale * 100)}%
+                </span>
+              </div>
+            </SettingRow>
+            <SettingRow
+              label="Background scan beam"
+              description="The light band that scrolls down the backdrop. Turn it off to save GPU work."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ backgroundBeam: !settings.backgroundBeam });
+                  showSaved();
+                }}
+                aria-pressed={settings.backgroundBeam}
+                aria-label="Background scan beam"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.backgroundBeam
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.backgroundBeam ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
           </Section>
 
           {/* Connection */}
@@ -655,6 +742,30 @@ export function SettingsPage() {
           <Section title="Tools">
             <SettingRow label="Web Search" description="Tavily key for web search tool">
               <ApiKeyInput keyName="TAVILY_API_KEY" placeholder="tvly-..." toolName="web_search" />
+            </SettingRow>
+          </Section>
+
+          {/* Data sources */}
+          <Section title="Data sources">
+            <SettingRow label="Proxmox VE" description="Nodes, VMs and containers as a data source">
+              <ProxmoxStatusRow />
+            </SettingRow>
+            <SettingRow label="Google Drive" description="Show Google Drive as a connectable data source (default off)">
+              <button
+                onClick={() => { updateSettings({ googleDriveEnabled: !settings.googleDriveEnabled }); showSaved(); }}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.googleDriveEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.googleDriveEnabled ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
             </SettingRow>
           </Section>
 

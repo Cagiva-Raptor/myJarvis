@@ -9,6 +9,7 @@ import { checkHealth } from '../lib/api';
 
 export function Layout() {
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
+  const backgroundBeam = useAppStore((s) => s.settings.backgroundBeam ?? true);
   const [apiReachable, setApiReachable] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -28,7 +29,12 @@ export function Layout() {
   return (
     <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
       <div className="hud-backdrop" aria-hidden="true" />
-      <div className="hud-scanlines" aria-hidden="true" />
+      {/* The drifting beam is the expensive part; the static scanline texture
+          stays when the user turns it off in Settings. */}
+      <div
+        className={backgroundBeam ? 'hud-scanlines' : 'hud-scanlines hud-scanlines-still'}
+        aria-hidden="true"
+      />
       {/* Persistent viewport reticle — keeps the HUD present on every page. */}
       <HudFrame
         className="pointer-events-none fixed inset-2 z-[25] opacity-50"

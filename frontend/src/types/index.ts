@@ -127,6 +127,7 @@ export interface ChatMessage {
   usage?: TokenUsage;
   telemetry?: MessageTelemetry;
   audio?: { url: string };
+  images?: string[];
 }
 
 export interface Conversation {

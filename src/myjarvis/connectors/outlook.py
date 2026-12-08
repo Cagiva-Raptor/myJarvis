@@ -26,6 +26,7 @@ class OutlookConnector(GmailIMAPConnector):
 
     connector_id = "outlook"
     display_name = "Outlook / Microsoft 365"
+    indexed_sources = ()
     _default_imap_host = "outlook.office365.com"
 
     def __init__(
@@ -55,4 +56,6 @@ class OutlookConnector(GmailIMAPConnector):
         for doc in super().sync(since=since, cursor=cursor):
             doc.source = "outlook"
             doc.doc_id = doc.doc_id.replace("gmail:", "outlook:", 1)
+            if isinstance(doc.metadata, dict):
+                doc.metadata["account"] = "outlook"
             yield doc

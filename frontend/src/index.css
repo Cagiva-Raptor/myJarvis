@@ -549,10 +549,10 @@
   }
 
 
-  /* Activate slow grid drift on backdrop */
-  .hud-backdrop::before {
-    animation: hud-grid-drift 60s linear infinite;
-  }
+  /* The backdrop grid used to drift with an animated background-position,
+     which repaints the whole viewport every frame -- expensive on laptops and
+     invisible in practice over a 60s cycle. The grid stays, it just holds
+     still. */
 
   /* Live heartbeat dot — use next to hud-label for alive indicator */
   .hud-heartbeat {
@@ -895,10 +895,42 @@
   to   { transform: translateY(110vh); }
 }
 
+/* "Background scan beam" turned off in Settings: keep the faint static
+   scanline texture, drop the full-width layer that repaints every frame. */
+.hud-scanlines-still::before {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hud-wave > span,
   .hud-scanlines::before {
     animation: none !important;
   }
   .hud-wave > span { transform: scaleY(0.7); }
+}
+
+/* ===== Context Field — desktop entity map =====
+   The outer ring used to rotate continuously. Inside an SVG that stretches to
+   the panel size, that forces a full re-raster of the whole map every frame —
+   by far the heaviest thing in the panel once it was expanded. The ring keeps
+   its dashed look but no longer animates. */
+
+.context-orbit {
+  transform-box: view-box;
+}
+
+.context-focus {
+  border-radius: 4px;
+  animation: context-focus-pulse 2.4s ease-out;
+}
+
+@keyframes context-focus-pulse {
+  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 55%, transparent); }
+  18%  { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 45%, transparent); }
+  60%  { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 18%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-focus { animation: none; box-shadow: 0 0 0 1px var(--color-accent); }
 }

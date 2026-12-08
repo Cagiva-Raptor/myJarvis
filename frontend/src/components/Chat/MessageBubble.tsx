@@ -121,7 +121,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
 
   if (isUser) {
     return (
-      <div className="group flex justify-end mb-4">
+      <div className="group flex justify-end mb-4" data-message-id={message.id}>
         <div className="flex flex-col items-end gap-1.5 max-w-[85%]">
           <span
             style={{
@@ -151,6 +151,19 @@ export function MessageBubble({ message, isLive = false }: Props) {
                 color: 'var(--color-text)',
               }}
             >
+              {message.images && message.images.length > 0 && (
+                <div className="flex flex-wrap gap-2 mb-2">
+                  {message.images.map((img, i) => (
+                    <img
+                      key={i}
+                      src={img.startsWith('data:') ? img : `data:image/jpeg;base64,${img}`}
+                      alt=""
+                      className="max-w-[240px] max-h-[240px] rounded-md object-contain"
+                      style={{ border: '1px solid var(--color-border)' }}
+                    />
+                  ))}
+                </div>
+              )}
               {message.content}
             </div>
           </HudFrame>
@@ -164,7 +177,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
   }
 
   return (
-    <div className="group mb-6">
+    <div className="group mb-6" data-message-id={message.id}>
       {/* Deep Research timeline (steps + status) */}
       {(message.isResearch || (message.researchTraces && message.researchTraces.length > 0)) && (
         <ResearchTimeline
