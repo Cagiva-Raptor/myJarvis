@@ -9,6 +9,7 @@ Setup: generate an app password at https://myaccount.google.com/apppasswords
 from __future__ import annotations
 
 import email as email_lib
+import html as html_lib
 import imaplib
 import logging
 import re
@@ -119,6 +120,56 @@ def _address_of(sender: str) -> str:
     """Extract the bare address from a From header value."""
     match = re.search(r"[\w.+-]+@[\w.-]+\.\w+", sender or "")
     return match.group(0).lower() if match else (sender or "").strip().lower()
+
+
+def _part_text(part: email_lib.message.Message) -> str:
+    """Decode one MIME part to text, replacing characters it cannot read."""
+    payload = part.get_payload(decode=True) or b""
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        return payload.decode(charset, "replace")
+    except LookupError:
+        return payload.decode("utf-8", "replace")
+
+
+def _html_to_text(markup: str) -> str:
+    """Turn an HTML mail body into readable plain text."""
+    cleaned = re.sub(
+        r"<(script|style)[^>]*>.*?</\1>", "", markup, flags=re.IGNORECASE | re.DOTALL
+    )
+    cleaned = re.sub(r"<br\s*/?>", "\n", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"</p\s*>", "\n\n", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    return html_lib.unescape(cleaned)
+
+
+def _message_body_text(msg: email_lib.message.Message) -> str:
+    """Return the readable text of a message: plain text first, HTML second."""
+    plain = ""
+    html = ""
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_maintype() == "multipart" or part.get_filename():
+                continue
+            ctype = part.get_content_type()
+            if ctype == "text/plain" and not plain:
+                plain = _part_text(part)
+            elif ctype == "text/html" and not html:
+                html = _part_text(part)
+    else:
+        text = _part_text(msg)
+        if msg.get_content_type() == "text/html":
+            html = text
+        else:
+            plain = text
+    body = plain or _html_to_text(html)
+    # Newsletters pad with invisible characters and spaces to defeat previews.
+    # Drop lines that hold nothing visible, then collapse blank runs.
+    invisible = " \t\u00a0\u200b\u034f\u2800\u2007\u202f"
+    lines = [line.rstrip() for line in body.splitlines()]
+    lines = [line for line in lines if line.strip(invisible)]
+    body = "\n".join(lines)
+    return re.sub(r"\n{3,}", "\n\n", body).strip()
 
 
 def _parse_date(msg: email_lib.message.Message) -> datetime:
@@ -626,6 +677,38 @@ class GmailIMAPConnector(BaseConnector):
                 "uidvalidity": uidvalidity,
                 "unread": len(uids),
                 "items": items,
+            }
+        finally:
+            self._close_imap(imap)
+
+    def read_message(self, uid: str) -> Dict[str, Any]:
+        """Fetch one message's headers and text body.
+
+        Read-only: BODY.PEEK leaves the \\Seen flag alone, so opening a mail in
+        the Inbox view does not mark it as read in the mailbox.
+        """
+        imap = self._open_imap()
+        try:
+            status, data = imap.uid("FETCH", uid, "(BODY.PEEK[])")
+            if status != "OK":
+                raise IMAP4.error(f"IMAP UID FETCH failed: {status}")
+            raw = b""
+            for part in data or []:
+                if isinstance(part, tuple) and len(part) > 1:
+                    payload = part[1]
+                    if isinstance(payload, bytes) and payload:
+                        raw = payload
+                        break
+            if not raw:
+                raise IMAP4.error(f"No body returned for uid {uid}")
+            message = email_lib.message_from_bytes(raw)
+            return {
+                "uid": uid,
+                "subject": _decode_header(message.get("Subject", "")),
+                "from": _decode_header(message.get("From", "")),
+                "to": _decode_header(message.get("To", "")),
+                "date": _decode_header(message.get("Date", "")),
+                "body": _message_body_text(message),
             }
         finally:
             self._close_imap(imap)

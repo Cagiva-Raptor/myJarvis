@@ -68,6 +68,17 @@ def mail_action(payload: MailActionRequest) -> Dict[str, Any]:
     return result
 
 
+@router.get("/message")
+def read_message(account: str, uid: str) -> Dict[str, Any]:
+    """Read one catalogued mail: headers plus its text body."""
+    result = mail_intel.read_message(account, uid)
+    if not result.get("ok"):
+        raise HTTPException(
+            status_code=502, detail=result.get("detail", "Kon de mail niet openen")
+        )
+    return result
+
+
 @router.get("/unsubscribe")
 def unsubscribe_info(account: str, uid: str) -> Dict[str, Any]:
     """Report whether this mail has a trustworthy unsubscribe route."""

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Reply } from 'lucide-react';
+import { RefreshCw, Reply, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   fetchInbox,
+  fetchInboxMessage,
   inboxAction,
   inboxUnsubscribe,
   inboxUnsubscribeInfo,
   refreshInbox,
   type InboxMail,
+  type InboxMessage,
   type InboxSnapshot,
 } from '../lib/api';
 
@@ -80,6 +82,10 @@ export function MailPage() {
   const [hover, setHover] = useState<DropTarget | null>(null);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [unsubBusy, setUnsubBusy] = useState<string | null>(null);
+  const [openMail, setOpenMail] = useState<InboxRow | null>(null);
+  const [openMessage, setOpenMessage] = useState<InboxMessage | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
 
   const keyOf = (mail: InboxMail) => `${mail.account}:${mail.uid}`;
 
@@ -144,6 +150,26 @@ export function MailPage() {
       });
       toast.error(errorMessage(error, 'Actie mislukt'));
     }
+  };
+
+  const openIn = async (mail: InboxRow) => {
+    setOpenMail(mail);
+    setOpenMessage(null);
+    setOpenError(null);
+    setOpening(true);
+    try {
+      setOpenMessage(await fetchInboxMessage(mail.account, mail.uid));
+    } catch (error) {
+      setOpenError(errorMessage(error, 'Kon de mail niet openen'));
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const closeOpen = () => {
+    setOpenMail(null);
+    setOpenMessage(null);
+    setOpenError(null);
   };
 
   const runUnsubscribe = async (mail: InboxRow) => {
@@ -353,6 +379,16 @@ export function MailPage() {
               <article
                 key={keyOf(mail)}
                 draggable
+                onClick={() => void openIn(mail)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    void openIn(mail);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                aria-label={`Open mail: ${mail.subject}`}
                 onDragStart={(event) => {
                   event.dataTransfer.effectAllowed = 'move';
                   event.dataTransfer.setData('text/plain', keyOf(mail));
@@ -460,8 +496,9 @@ export function MailPage() {
         </div>
       </div>
 
-      {/* Drag targets — fixed in the corner of the screen. */}
-      <div className="fixed bottom-6 right-8 z-30 flex items-end gap-8">
+      {/* Drag targets — fixed in the corner of the screen. The planet sits
+          above the black hole, so archiving stays the first target. */}
+      <div className="fixed bottom-6 right-8 z-30 flex flex-col items-center gap-6">
         <div
           onDragOver={(event) => {
             event.preventDefault();
@@ -573,6 +610,74 @@ export function MailPage() {
           </span>
         </div>
       </div>
+      {openMail && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0, 0, 0, 0.55)' }}
+          onClick={closeOpen}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[80vh] overflow-y-auto rounded-xl p-5"
+            style={{
+              background: 'var(--color-bg-secondary)',
+              border: '1px solid var(--color-border)',
+              color: 'var(--color-text)',
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold leading-snug">
+                  {openMessage?.subject || openMail.subject}
+                </h2>
+                <p
+                  className="text-xs mt-1"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                >
+                  {openMessage?.from || senderLabel(openMail)}
+                  {' · '}
+                  {openMessage?.date || openMail.date}
+                  {' · '}
+                  {openMail.accountEmail}
+                </p>
+              </div>
+              <button
+                onClick={closeOpen}
+                className="p-1.5 rounded-lg cursor-pointer transition-colors"
+                style={{
+                  background: 'var(--color-bg-tertiary)',
+                  color: 'var(--color-text-secondary)',
+                  border: '1px solid var(--color-border)',
+                }}
+                aria-label="Sluiten"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              {opening && (
+                <p className="text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
+                  Mail laden…
+                </p>
+              )}
+              {!opening && openError && (
+                <p className="text-sm" style={{ color: 'var(--color-error)' }}>
+                  {openError}
+                </p>
+              )}
+              {!opening && openMessage && (
+                <p
+                  className="text-sm whitespace-pre-wrap leading-relaxed"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                >
+                  {openMessage.body || '(Deze mail heeft geen leesbare tekst.)'}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

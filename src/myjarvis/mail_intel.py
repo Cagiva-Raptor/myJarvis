@@ -846,11 +846,12 @@ def mailbox_snapshot() -> Dict[str, Any]:
 
     for row in rows:
         item = _row_to_item(row)
-        account = accounts.setdefault(
-            item["account"],
-            {"id": item["account"], "email": "", "items": []},
-        )
-        account["items"].append(item)
+        # Only surface mailboxes that are still connected: a disconnected
+        # IMAP account leaves stale rows behind, and those must never reappear
+        # in the catalogue (or the status report) after disconnect.
+        if item["account"] not in accounts:
+            continue
+        accounts[item["account"]]["items"].append(item)
 
     states = _account_states()
     account_list = []
@@ -881,7 +882,13 @@ def mailbox_snapshot() -> Dict[str, Any]:
     }
 
 
-def recent_summary(max_age_seconds: float = 1200) -> Optional[Dict[str, Any]]:
+def invalidate_cache() -> None:
+    """Drop the in-memory scan cache so the next read triggers a fresh scan."""
+    global _LAST_SCAN
+    _LAST_SCAN = {"at": 0.0, "summary": None}
+
+
+def recent_summary(max_age_seconds: float = 60) -> Optional[Dict[str, Any]]:
     """Return the stored catalogue when the last scan is still fresh enough.
 
     A status report should not pay for a full IMAP round-trip on every ask;
@@ -954,6 +961,27 @@ def get_item(account: str, uid: str) -> Optional[Dict[str, Any]]:
     return _row_to_item(row) if row else None
 
 
+def read_message(account: str, uid: str) -> Dict[str, Any]:
+    """Read one catalogued mail: headers plus the text body.
+
+    Read-only: the mailbox keeps the message unread (BODY.PEEK on the IMAP
+    side). Returns ``ok=False`` with a detail when the account or the message
+    is not reachable.
+    """
+    connector = _find_account(account)
+    if connector is None:
+        return {"ok": False, "detail": f"Account '{account}' is niet verbonden."}
+    reader = getattr(connector, "read_message", None)
+    if reader is None:
+        return {"ok": False, "detail": "Deze mailbox kan geen berichten tonen."}
+    try:
+        message = reader(uid)
+    except Exception as exc:  # noqa: BLE001 - surface the mailbox error
+        logger.warning("Could not read mail %s/%s: %s", account, uid, exc)
+        return {"ok": False, "detail": str(exc)}
+    return {"ok": True, "account": account, "message": message}
+
+
 def _mark_state(account: str, uid: str, state: str) -> None:
     try:
         with _connect() as conn:
@@ -986,6 +1014,7 @@ def perform_action(account: str, uid: str, action: str) -> Dict[str, Any]:
     if not ok:
         return {"ok": False, "detail": "De mailserver weigerde de actie."}
     _mark_state(account, uid, "archived" if action == "archive" else "deleted")
+    invalidate_cache()
 
     # The mailbox copy is gone; let the existing reconcile retire its index row
     # in the background so the Context Field stops showing it.
@@ -1095,10 +1124,34 @@ def start_background_scanner(interval: Optional[int] = None) -> bool:
     return True
 
 
+def purge_account(account: str) -> None:
+    """Remove every cached catalogue row for a (disconnected) mail account.
+
+    Called from the connector disconnect path so that a mailbox that is no
+    longer reachable stops contributing to the status report and the inbox.
+    Also drops the in-memory scan cache so a stale summary cannot be served.
+    """
+    global _LAST_SCAN
+    try:
+        conn = _connect()
+        try:
+            conn.execute("DELETE FROM mail_items WHERE account = ?", (account,))
+            conn.execute(
+                "DELETE FROM mail_account_state WHERE account = ?", (account,)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - cleanup must not raise
+        logger.warning("Could not purge mail cache for %s", account, exc_info=True)
+    _LAST_SCAN = {"at": 0.0, "summary": None}
+
+
 __all__ = [
     "MAX_ITEMS_PER_ACCOUNT",
     "classify_mail",
     "get_item",
+    "invalidate_cache",
     "is_trusted_unsubscribe",
     "last_scan_at",
     "mail_accounts",
@@ -1112,4 +1165,5 @@ __all__ = [
     "scan_all",
     "start_background_scanner",
     "unsubscribe_info",
+    "purge_account",
 ]

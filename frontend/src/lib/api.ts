@@ -208,6 +208,52 @@ export async function fetchModels(): Promise<ModelInfo[]> {
   return data.data || [];
 }
 
+export interface CopilotModels {
+  host: string;
+  configured: boolean;
+  models: string[];
+}
+
+/** Models served by the saved GitHub Copilot token (Settings > Models). */
+export async function fetchCopilotModels(): Promise<CopilotModels> {
+  const res = await apiFetch(`/v1/copilot/models`);
+  if (!res.ok) throw new Error(`Failed to fetch Copilot models: ${res.status}`);
+  const data = await res.json();
+  return {
+    host: data.host || '',
+    configured: Boolean(data.configured),
+    models: data.models || [],
+  };
+}
+
+/** Rebuild the Copilot engine after the token changed, so no restart is needed. */
+export async function reloadCopilot(): Promise<void> {
+  const res = await apiFetch(`/v1/copilot/reload`, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed to reload Copilot engine: ${res.status}`);
+}
+
+export interface HomeAssistantStatus {
+  configured: boolean;
+  url: string;
+  verify?: boolean;
+  tools: string[];
+  tool_count: number;
+  message: string;
+  connected: boolean;
+}
+
+export async function fetchHomeAssistantStatus(): Promise<HomeAssistantStatus> {
+  const res = await apiFetch(`/v1/home-assistant/status`);
+  if (!res.ok) throw new Error(`Failed to fetch Home Assistant status: ${res.status}`);
+  return await res.json();
+}
+
+export async function reloadHomeAssistant(): Promise<HomeAssistantStatus> {
+  const res = await apiFetch(`/v1/home-assistant/reload`, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed to reload Home Assistant: ${res.status}`);
+  return await res.json();
+}
+
 export async function fetchRecommendedModel(): Promise<{ model: string; reason: string }> {
   const res = await apiFetch(`/v1/recommended-model`);
   if (!res.ok) return { model: '', reason: 'Failed to fetch' };
@@ -1321,6 +1367,26 @@ export async function refreshInbox(): Promise<InboxSnapshot> {
   const res = await apiFetch('/v1/mailbox/refresh', { method: 'POST' });
   if (!res.ok) throw new Error('Kon de inbox niet verversen');
   return mapInbox(await res.json());
+}
+
+export interface InboxMessage {
+  uid: string;
+  subject: string;
+  from: string;
+  to: string;
+  date: string;
+  body: string;
+}
+
+export async function fetchInboxMessage(
+  account: string,
+  uid: string,
+): Promise<InboxMessage> {
+  const params = new URLSearchParams({ account, uid });
+  const res = await apiFetch(`/v1/mailbox/message?${params.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Kon de mail niet openen'));
+  return data.message as InboxMessage;
 }
 
 export async function inboxAction(

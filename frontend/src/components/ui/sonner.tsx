@@ -24,15 +24,35 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }}
       style={
         {
-          "--normal-bg": "var(--popover)",
-          "--normal-text": "var(--popover-foreground)",
-          "--normal-border": "var(--border)",
+          // Follow the app theme instead of Sonner's light default. Without
+          // this the toast stayed white in dark mode.
+          "--normal-bg": "var(--color-bg-secondary)",
+          "--normal-text": "var(--color-text)",
+          "--normal-border": "var(--color-border)",
+          "--success-bg": "var(--color-bg-secondary)",
+          "--success-text": "var(--color-text)",
+          "--success-border": "var(--color-border)",
+          "--error-bg": "var(--color-bg-secondary)",
+          "--error-text": "var(--color-text)",
+          "--error-border": "var(--color-border)",
+          "--warning-bg": "var(--color-bg-secondary)",
+          "--warning-text": "var(--color-text)",
+          "--warning-border": "var(--color-border)",
+          "--info-bg": "var(--color-bg-secondary)",
+          "--info-text": "var(--color-text)",
+          "--info-border": "var(--color-border)",
           "--border-radius": "var(--radius)",
         } as React.CSSProperties
       }
       toastOptions={{
         classNames: {
           toast: "cn-toast",
+        },
+        style: {
+          background: "var(--color-bg-secondary)",
+          color: "var(--color-text)",
+          border: "1px solid var(--color-border)",
+          boxShadow: "0 10px 28px rgba(0, 0, 0, 0.35)",
         },
       }}
       {...props}
