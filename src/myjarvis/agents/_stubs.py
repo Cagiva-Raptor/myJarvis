@@ -502,6 +502,13 @@ class ToolUsingAgent(BaseAgent):
             pass
 
     def _emit_turn_start(self, input: str) -> None:
+        # A ToolUsingAgent instance may serve many unrelated requests. Reset
+        # the loop guard per run: its counters otherwise accumulate across
+        # turns, and the same tool call in a later turn gets blocked as a
+        # "ping-pong" or repeat, with no tool event and no trace step.
+        loop_guard = getattr(self, "_loop_guard", None)
+        if loop_guard is not None:
+            loop_guard.reset()
         # A ToolUsingAgent instance may serve many unrelated requests. Start
         # each run with fresh taint seeded only from the new user input;
         # _build_messages below replaces this with full conversation history

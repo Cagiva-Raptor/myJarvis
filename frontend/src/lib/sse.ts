@@ -1,9 +1,24 @@
 import type { ResearchEvent, SSEEvent } from '../types';
 import { getBase, authHeaders } from './api';
 
+export interface ChatApiToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+export interface ChatApiMessage {
+  role: string;
+  content: string;
+  images?: string[];
+  name?: string;
+  tool_calls?: ChatApiToolCall[];
+  tool_call_id?: string;
+}
+
 export interface ChatRequest {
   model: string;
-  messages: Array<{ role: string; content: string; images?: string[] }>;
+  messages: ChatApiMessage[];
   stream: true;
   temperature?: number;
   max_tokens?: number;

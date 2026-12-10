@@ -23,6 +23,20 @@ import type {
   ToolCallInfo,
 } from '../../types';
 
+// Tool arguments travel to the model as a JSON string inside
+// `tool_calls[].function.arguments`. A stored value that is not valid JSON
+// would make some providers reject the whole request, so wrap it.
+function toToolArgumentsJson(argumentsText: string): string {
+  const text = typeof argumentsText === 'string' ? argumentsText.trim() : '';
+  if (!text) return '{}';
+  try {
+    JSON.parse(text);
+    return text;
+  } catch {
+    return JSON.stringify({ raw: text });
+  }
+}
+
 // While Deep Research is toggled on, poll connected sources for sync
 // progress so we can surface "Searching over N items — sync in progress"
 // next to the toggle. Polling is gated on `enabled` so toggling DR off
@@ -230,11 +244,67 @@ export function InputArea() {
 
     // Build API messages before adding assistant placeholder
     const currentMessages = useAppStore.getState().messages;
-    const apiMessages: Array<{ role: string; content: string; images?: string[] }> = currentMessages.map((m) => ({
-      role: m.role,
-      content: m.content,
-      images: m.images,
-    }));
+    // Replay earlier tool use as real assistant `tool_calls` plus `tool`
+    // result messages, which is the shape the OpenAI-compatible API expects.
+    // A plain text block would not be a valid history and the model could not
+    // tell which actions it really performed.
+    type ApiToolCall = {
+      id: string;
+      type: 'function';
+      function: { name: string; arguments: string };
+    };
+    type ApiMessage = {
+      role: string;
+      content: string;
+      images?: string[];
+      name?: string;
+      tool_calls?: ApiToolCall[];
+      tool_call_id?: string;
+    };
+    const apiMessages: ApiMessage[] = [];
+    for (const m of currentMessages) {
+      const calls = m.role === 'assistant' ? m.toolCalls ?? [] : [];
+      if (calls.length === 0) {
+        apiMessages.push({ role: m.role, content: m.content, images: m.images });
+        continue;
+      }
+      apiMessages.push({
+        role: 'assistant',
+        content: m.content ?? '',
+        tool_calls: calls.map((tc) => ({
+          id: tc.id,
+          type: 'function' as const,
+          function: {
+            name: tc.tool,
+            arguments: toToolArgumentsJson(tc.arguments),
+          },
+        })),
+      });
+      for (const tc of calls) {
+        const resultText = (tc.result ?? '').trim();
+        apiMessages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          name: tc.tool,
+          content:
+            resultText.length > 0
+              ? resultText
+              : tc.status === 'success'
+                ? '(completed)'
+                : '(no result recorded)',
+        });
+      }
+    }
+    apiMessages.unshift({
+      role: 'system',
+      content:
+        'Earlier turns can contain assistant tool_calls followed by tool results. ' +
+        'That is a real record of what you ran. ' +
+        'If a tool result shows success, you did perform that action: never deny it and never claim you did not send it. ' +
+        'If a tool failed, quote the real error from the result; do not invent another reason such as a request or session limit. ' +
+        'Never announce an action in text without calling the tool for it in the same reply. ' +
+        'If you did not verify something, say plainly that you did not verify it.',
+    });
     if (replyInInputLanguage && detectedLanguage) {
       apiMessages.unshift({
         role: 'system',

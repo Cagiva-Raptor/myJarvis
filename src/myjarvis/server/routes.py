@@ -33,6 +33,26 @@ from myjarvis.server.models import (
 router = APIRouter()
 
 
+# One lock per agent instance. A chat request tracks tool calls by temporarily
+# wrapping the shared agent's ``executor.execute``; without the lock two
+# concurrent requests would overwrite each other's wrapper and each would see
+# the other's tool events.
+_TRACKING_LOCK_GUARD = threading.Lock()
+_TRACKING_LOCKS: "weakref.WeakKeyDictionary[Any, threading.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _agent_tracking_lock(agent) -> threading.Lock:
+    """Return the shared tool-tracking lock for one agent instance."""
+    with _TRACKING_LOCK_GUARD:
+        lock = _TRACKING_LOCKS.get(agent)
+        if lock is None:
+            lock = threading.Lock()
+            _TRACKING_LOCKS[agent] = lock
+        return lock
+
+
 def _to_messages(chat_messages) -> list[Message]:
     """Convert Pydantic ChatMessage objects to core Message objects."""
     messages = []
@@ -755,16 +775,104 @@ async def _handle_agent_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
-        try:
-            response = await asyncio.to_thread(
-                _handle_agent,
-                agent,
-                model,
-                req,
-                complexity_info,
-                trace_store=trace_store,
-                bus=bus,
+        # Mirror the agent's tool executions as SSE events while its
+        # synchronous loop runs in a worker thread. Without them the UI never
+        # learns what the agent ran, so the client cannot send that record
+        # back on later turns and the model ends up denying real actions.
+        import json as _json
+        import queue as _queue
+        import time as _time
+
+        tool_events: "_queue.Queue[dict]" = _queue.Queue()
+        executor = getattr(agent, "_executor", None)
+        original_execute = getattr(executor, "execute", None)
+        tracking = executor is not None and callable(original_execute)
+
+        def _tracked_execute(tool_call):
+            tool_name = getattr(tool_call, "name", "")
+            raw_args = getattr(tool_call, "arguments", "")
+            try:
+                parsed_args = (
+                    _json.loads(raw_args) if isinstance(raw_args, str) and raw_args else {}
+                )
+            except (TypeError, ValueError):
+                parsed_args = {"raw": raw_args}
+            tool_events.put(
+                {"type": "start", "tool": tool_name, "arguments": parsed_args}
             )
+            started = _time.monotonic()
+            try:
+                result = original_execute(tool_call)
+            except Exception as tool_exc:
+                tool_events.put(
+                    {
+                        "type": "end",
+                        "tool": tool_name,
+                        "success": False,
+                        "latency": (_time.monotonic() - started) * 1000,
+                        "result": f"Error: {tool_exc}",
+                    }
+                )
+                raise
+            tool_events.put(
+                {
+                    "type": "end",
+                    "tool": tool_name,
+                    "success": bool(getattr(result, "success", False)),
+                    "latency": (_time.monotonic() - started) * 1000,
+                    "result": (getattr(result, "content", "") or "")[:4000],
+                }
+            )
+            return result
+
+        def _run_agent() -> Any:
+            """Run the agent with this request's tool events installed.
+
+            The whole install-run-restore cycle holds the agent's tracking
+            lock, so a second request waits instead of swapping the wrapper
+            under the first one. The wrapper is restored before the lock is
+            released.
+            """
+            with _agent_tracking_lock(agent):
+                if not tracking:
+                    return _handle_agent(
+                        agent,
+                        model,
+                        req,
+                        complexity_info,
+                        trace_store=trace_store,
+                        bus=bus,
+                    )
+                executor.execute = _tracked_execute
+                try:
+                    return _handle_agent(
+                        agent,
+                        model,
+                        req,
+                        complexity_info,
+                        trace_store=trace_store,
+                        bus=bus,
+                    )
+                finally:
+                    executor.execute = original_execute
+
+        try:
+            agent_task = asyncio.create_task(asyncio.to_thread(_run_agent))
+            while True:
+                if agent_task.done() and tool_events.empty():
+                    break
+                try:
+                    event = await asyncio.to_thread(tool_events.get, True, 0.1)
+                except _queue.Empty:
+                    continue
+                event_name = (
+                    "tool_call_start" if event["type"] == "start" else "tool_call_end"
+                )
+                payload = _json.dumps(
+                    {key: value for key, value in event.items() if key != "type"}
+                )
+                yield f"event: {event_name}\ndata: {payload}\n\n"
+            response = await agent_task
         except Exception as exc:
             logging.getLogger("myjarvis.server").error(
                 "Agent stream error: %s",
