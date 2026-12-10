@@ -18,17 +18,33 @@ import {
   Search,
   Brain,
   RefreshCw,
+  Play,
+  Hand,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
+import {
+  INPUT_KEY,
+  OUTPUT_KEY,
+  listAudioDevices,
+  playTestTone,
+  preferredInputDevice,
+  preferredOutputDevice,
+  type AudioDevice,
+} from '../lib/audio-devices';
 import {
   checkHealth,
   getBase,
   fetchSpeechHealth,
   fetchTtsHealth,
+  synthesizeSpeech,
   getMemoryStats,
   getInferenceSource,
   setInferenceSource,
   getCloudKeyStatus,
+  fetchCopilotModels,
+  reloadCopilot,
+  fetchHomeAssistantStatus,
+  reloadHomeAssistant,
   saveCloudKey,
   deleteCloudKey,
   fetchToolCredentialStatus,
@@ -40,6 +56,9 @@ import {
   type TtsHealth,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
+import { HandControlDemo } from '../components/HandControlDemo';
+import { readHand3DCal } from '../lib/hand3d';
+import { isEmbedOnlyModel } from '../lib/model-capabilities';
 import { LANGUAGES } from '../lib/language';
 
 const CLOUD_KEY_STATUS_CHANGED = 'myjarvis-cloud-key-status-changed';
@@ -71,6 +90,237 @@ function OllamaModelList() {
           {m.name} ({(m.size / 1e9).toFixed(1)} GB)
         </span>
       ))}
+    </div>
+  );
+}
+
+function CopilotModelList() {
+  const selectedModel = useAppStore((s) => s.selectedModel);
+  const setSelectedModel = useAppStore((s) => s.setSelectedModel);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  // Keep the choice after a reload: setModels prefers settings.defaultModel.
+  const choose = (id: string) => {
+    setSelectedModel(id);
+    updateSettings({ defaultModel: id });
+  };
+  const [models, setModels] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [note, setNote] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setNote('');
+    try {
+      // A saved token only reaches the engine after a rebuild.
+      await reloadCopilot();
+    } catch {
+      // The list request below reports the real problem.
+    }
+    try {
+      const data = await fetchCopilotModels();
+      // Embedding models cannot serve a chat, so they are not offered here.
+      const chatModels = data.models.filter((id) => !isEmbedOnlyModel(id));
+      setModels(chatModels);
+      if (!data.configured) setNote('Add your GitHub Copilot token to load models.');
+      else if (chatModels.length === 0) setNote('The Copilot endpoint returned no models.');
+    } catch (e: any) {
+      setModels([]);
+      setNote(e?.message || 'Could not read Copilot models');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const onKeyChange = () => void load();
+    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, onKeyChange);
+    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, onKeyChange);
+  }, [load]);
+
+  if (loading) {
+    return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Loading Copilot models...</span>;
+  }
+  if (note) {
+    return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>{note}</span>;
+  }
+  return (
+    <div className="flex flex-wrap gap-1 max-w-md">
+      {models.map((id) => {
+        const active = id === selectedModel;
+        return (
+          <button
+            key={id}
+            onClick={() => choose(id)}
+            className="px-2 py-1 rounded text-[10px] cursor-pointer"
+            style={{
+              background: active ? 'var(--color-accent-subtle)' : 'var(--color-bg-tertiary)',
+              color: active ? 'var(--color-accent)' : 'var(--color-text)',
+            }}
+          >
+            {id}{active ? ' (active)' : ''}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function HomeAssistantConnect() {
+  const [url, setUrl] = useState('');
+  const [token, setToken] = useState('');
+  const [hasToken, setHasToken] = useState(false);
+  const [status, setStatus] = useState<{ connected: boolean; tools: string[]; message: string; verify?: boolean } | null>(null);
+  const [verify, setVerify] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      const s = await fetchToolCredentialStatus('home_assistant');
+      setHasToken(!!s.HOME_ASSISTANT_TOKEN);
+    } catch {}
+    try {
+      const st = await fetchHomeAssistantStatus();
+      setStatus({ connected: st.connected, tools: st.tools, message: st.message, verify: st.verify });
+      if (st.url) setUrl(st.url);
+      if (typeof st.verify === 'boolean') setVerify(st.verify);
+    } catch (e: any) {
+      setError(e?.message || 'Could not read Home Assistant status');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
+    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
+  }, [refresh]);
+
+  const saveUrl = async (v: string) => {
+    const next = v.trim();
+    if (!next) return;
+    try {
+      await saveToolCredentials('home_assistant', { HOME_ASSISTANT_URL: next });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save URL');
+    }
+  };
+
+  const saveVerify = async (v: boolean) => {
+    try {
+      await saveToolCredentials('home_assistant', { HOME_ASSISTANT_VERIFY_SSL: v ? 'true' : 'false' });
+      setVerify(v);
+      setSaved(true);
+      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save verify setting');
+    }
+  };
+
+  const saveToken = async (v: string) => {
+    const next = v.trim();
+    if (!next) return;
+    try {
+      await saveToolCredentials('home_assistant', { HOME_ASSISTANT_TOKEN: next });
+      setHasToken(true);
+      setSaved(true);
+      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save token');
+    }
+  };
+
+  const removeToken = async () => {
+    try {
+      await deleteToolCredential('home_assistant', 'HOME_ASSISTANT_TOKEN');
+      setHasToken(false);
+      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+    } catch (e: any) {
+      setError(e?.message || 'Failed to remove token');
+    }
+  };
+
+  const connect = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      // persist url/token first if typed
+      if (url.trim()) await saveUrl(url);
+      if (token.trim()) await saveToken(token);
+      await saveVerify(verify);
+      setToken('');
+      const st = await reloadHomeAssistant();
+      setStatus({ connected: st.connected, tools: st.tools, message: st.message });
+      if (st.message && !st.connected) setError(st.message);
+    } catch (e: any) {
+      setError(e?.message || 'Connection failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 w-full">
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          onBlur={() => { if (url.trim()) void saveUrl(url); }}
+          placeholder="http://homeassistant.local:8123"
+          className="w-48 px-2 py-1 rounded text-xs"
+          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+        />
+        <span className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>URL</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="password"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          onBlur={() => { if (token.trim()) void saveToken(token); }}
+          placeholder={hasToken ? 'Saved by local server' : 'Long-lived access token'}
+          className="w-48 px-2 py-1 rounded text-xs"
+          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+        />
+        {hasToken && (
+          <button onClick={() => void removeToken()} className="px-2 py-1 rounded text-[10px] cursor-pointer" style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)' }}>Remove</button>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <label className="flex items-center gap-1 text-[10px] cursor-pointer" style={{ color: 'var(--color-text-tertiary)' }}>
+          <input
+            type="checkbox"
+            checked={verify}
+            onChange={(e) => { const v = e.target.checked; setVerify(v); void saveVerify(v); }}
+          />
+          Verify SSL certificate
+        </label>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => void connect()}
+          disabled={loading}
+          className="px-3 py-1 rounded text-xs cursor-pointer"
+          style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
+        >
+          {loading ? 'Connecting...' : 'Connect'}
+        </button>
+        {saved && <span className="text-[10px]" style={{ color: 'var(--color-success)' }}>Saved</span>}
+        {error && <span className="text-[10px]" style={{ color: 'var(--color-error)' }}>{error}</span>}
+      </div>
+      {status && (
+        <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+          {status.connected
+            ? `Connected · ${status.tools.length} tool${status.tools.length === 1 ? '' : 's'}: ${status.tools.slice(0, 6).join(', ')}${status.tools.length > 6 ? '…' : ''}`
+            : status.message || 'Not connected'}
+        </div>
+      )}
     </div>
   );
 }
@@ -325,6 +575,61 @@ export function SettingsPage() {
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [speechBackendAvailable, setSpeechBackendAvailable] = useState<boolean | null>(null);
   const [ttsBackend, setTtsBackend] = useState<TtsHealth | null>(null);
+  const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [audioInputs, setAudioInputs] = useState<AudioDevice[]>([]);
+  const [audioOutputs, setAudioOutputs] = useState<AudioDevice[]>([]);
+  const [inputDevice, setInputDevice] = useState(() => preferredInputDevice());
+  const [outputDevice, setOutputDevice] = useState(() => preferredOutputDevice());
+  const [testingAudio, setTestingAudio] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void listAudioDevices()
+      .then(({ inputs, outputs }) => {
+        if (!alive) return;
+        setAudioInputs(inputs);
+        setAudioOutputs(outputs);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleTestAudio = useCallback(async () => {
+    setTestingAudio(true);
+    setAudioError(null);
+    try {
+      await playTestTone(outputDevice || undefined);
+    } catch (err) {
+      setAudioError(err instanceof Error ? err.message : 'Test failed');
+    } finally {
+      setTestingAudio(false);
+    }
+  }, [outputDevice]);
+
+  const playVoicePreview = useCallback(async (voiceId: string | undefined, languageCode: string) => {
+    const sample =
+      languageCode === 'nl' ? 'Hallo, dit is een voorbeeld van deze stem.'
+      : languageCode === 'es' ? 'Hola, este es un ejemplo de esta voz.'
+      : 'Hello, this is a preview of this voice.';
+    const key = voiceId || 'default';
+    setPreviewingVoice(key);
+    try {
+      const blob = await synthesizeSpeech(sample, { voiceId: voiceId || undefined, language: languageCode });
+      if (previewAudioRef.current) { previewAudioRef.current.pause(); }
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      previewAudioRef.current = audio;
+      audio.onended = () => { URL.revokeObjectURL(url); setPreviewingVoice(null); };
+      audio.onerror = () => { URL.revokeObjectURL(url); setPreviewingVoice(null); };
+      await audio.play();
+    } catch {
+      setPreviewingVoice(null);
+    }
+  }, []);
   const [saved, setSaved] = useState(false);
 
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
@@ -604,6 +909,184 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
+          {/* Hand control */}
+          <Section title="Hand control">
+            <SettingRow
+              label="Control the interface with your hands"
+              description="Uses the webcam to follow your index finger. Pinch to click, pinch and move to drag. Camera frames stay on this Mac."
+            >
+              <div className="flex items-center gap-2">
+                {settings.handControl && (
+                  <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--color-accent)' }}>
+                    <Hand size={12} /> On
+                  </span>
+                )}
+                <button
+                  onClick={() => {
+                    updateSettings({ handControl: !settings.handControl });
+                    showSaved();
+                  }}
+                  aria-pressed={settings.handControl}
+                  aria-label="Control the interface with your hands"
+                  className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                  style={{
+                    background: settings.handControl
+                      ? 'var(--color-accent)'
+                      : 'var(--color-bg-tertiary)',
+                  }}
+                >
+                  <span
+                    className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                    style={{
+                      transform: settings.handControl ? 'translateX(20px)' : 'translateX(0)',
+                      boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                    }}
+                  />
+                </button>
+              </div>
+            </SettingRow>
+            <SettingRow
+              label="Show the hand skeleton"
+              description="On draws all hand points and bones in the camera preview. Off shows only the single pointer point on the screen."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ handSkeleton: !(settings.handSkeleton ?? true) });
+                  showSaved();
+                }}
+                aria-pressed={settings.handSkeleton ?? true}
+                aria-label="Show the hand skeleton"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background:
+                    (settings.handSkeleton ?? true)
+                      ? 'var(--color-accent)'
+                      : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.handSkeleton ?? true) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Show a realistic hand around the pipes"
+              description="On draws a hand shape around the skeleton, in the same color as the pipes."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ handRealHand: !(settings.handRealHand ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.handRealHand ?? false}
+                aria-label="Show a realistic hand around the pipes"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background:
+                    (settings.handRealHand ?? false)
+                      ? 'var(--color-accent)'
+                      : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.handRealHand ?? false) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Reverse scroll direction"
+              description="On reverses the scroll direction when scrolling with a fist gesture."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ handScrollReverse: !(settings.handScrollReverse ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.handScrollReverse ?? false}
+                aria-label="Reverse scroll direction"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background:
+                    (settings.handScrollReverse ?? false)
+                      ? 'var(--color-accent)'
+                      : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.handScrollReverse ?? false) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Camera preview in its own window"
+              description="Opens the preview in a separate window that you can drag to a second screen. Jarvis remembers the spot and whether the preview was open."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ handPreviewDetached: !(settings.handPreviewDetached ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.handPreviewDetached ?? false}
+                aria-label="Camera preview in its own window"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background:
+                    (settings.handPreviewDetached ?? false)
+                      ? 'var(--color-accent)'
+                      : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.handPreviewDetached ?? false) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="3D hand calibration"
+              description="Saved values from the 3D hand calibration. Press Alt+C (or the button) while hand control is on."
+            >
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const c = readHand3DCal();
+                  return (
+                    <span className="text-xs font-mono" style={{ color: 'var(--color-text-secondary)' }}>
+                      rotX {c.rotX}° rotY {c.rotY}° rotZ {c.rotZ}° mirror {c.mirror} scale {c.scaleMult.toFixed(2)} depth {c.offsetZ}
+                    </span>
+                  );
+                })()}
+                <button
+                  onClick={() => window.dispatchEvent(new CustomEvent('myjarvis-hand3d-toggle-cal'))}
+                  className="px-2 py-1 text-xs rounded"
+                  style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)' }}
+                >
+                  Kalibreren
+                </button>
+              </div>
+            </SettingRow>
+            <SettingRow
+              label="Demo"
+              description="See what hand control can do and how to use it"
+            >
+              <HandControlDemo />
+            </SettingRow>
+          </Section>
+
           {/* Connection */}
           <Section title="Connection">
             <SettingRow label="Server status" description={serverInfo ? `${serverInfo.engine} / ${serverInfo.model}` : 'Not connected'}>
@@ -738,6 +1221,19 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
+          {/* GitHub Copilot */}
+          <Section title="GitHub Copilot">
+            <SettingRow
+              label="Token"
+              description="Copilot token for the OpenAI-compatible endpoint. Saved on this machine in credentials.toml, never in git."
+            >
+              <ApiKeyInput keyName="UZU_API_KEY" placeholder="Copilot token" toolName="copilot" />
+            </SettingRow>
+            <SettingRow label="Models" description="Models this token serves. Click one to use it in chat.">
+              <CopilotModelList />
+            </SettingRow>
+          </Section>
+
           {/* Tools */}
           <Section title="Tools">
             <SettingRow label="Web Search" description="Tavily key for web search tool">
@@ -749,6 +1245,12 @@ export function SettingsPage() {
           <Section title="Data sources">
             <SettingRow label="Proxmox VE" description="Nodes, VMs and containers as a data source">
               <ProxmoxStatusRow />
+            </SettingRow>
+            <SettingRow
+              label="Home Assistant"
+              description="Connect to a local Home Assistant instance through its MCP server. URL and token are saved on this machine, never in git."
+            >
+              <HomeAssistantConnect />
             </SettingRow>
             <SettingRow label="Google Drive" description="Show Google Drive as a connectable data source (default off)">
               <button
@@ -1029,6 +1531,22 @@ export function SettingsPage() {
                     <option key={id} value={id}>{ttsVoiceLabel(id)}</option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  onClick={() => void playVoicePreview(settings.voiceIds?.[code] || undefined, code)}
+                  disabled={previewingVoice !== null || !ttsBackend?.available}
+                  title="Preview this voice"
+                  className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
+                  style={{
+                    background: 'var(--color-bg-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text)',
+                    opacity: (previewingVoice !== null || !ttsBackend?.available) ? 0.5 : 1,
+                  }}
+                >
+                  <Play size={12} />
+                  {previewingVoice === (settings.voiceIds?.[code] || 'default') ? '...' : 'Play'}
+                </button>
               </SettingRow>
             ))}
             <SettingRow label="Backend status" description="Requires Whisper, Deepgram, or another speech backend">
@@ -1051,6 +1569,62 @@ export function SettingsPage() {
             {!speechBackendAvailable && speechBackendAvailable !== null && (
               <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
                 Set up a speech backend to use voice input.
+              </div>
+            )}
+          </Section>
+
+          {/* Audio devices */}
+          <Section title="Audio devices">
+            <SettingRow label="Microphone" description="Used for voice input and the wake word">
+              <select
+                value={inputDevice}
+                onChange={(e) => {
+                  setInputDevice(e.target.value);
+                  try { localStorage.setItem(INPUT_KEY, e.target.value); } catch { /* ignore */ }
+                }}
+                className="w-52 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              >
+                <option value="">System default</option>
+                {audioInputs.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
+                ))}
+              </select>
+            </SettingRow>
+            <SettingRow label="Speakers" description="Used for spoken replies. Browsers without device choice use the system output.">
+              <select
+                value={outputDevice}
+                onChange={(e) => {
+                  setOutputDevice(e.target.value);
+                  try { localStorage.setItem(OUTPUT_KEY, e.target.value); } catch { /* ignore */ }
+                }}
+                className="w-52 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              >
+                <option value="">System default</option>
+                {audioOutputs.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleTestAudio()}
+                disabled={testingAudio}
+                className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
+                style={{
+                  background: 'var(--color-bg-secondary)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text)',
+                  opacity: testingAudio ? 0.5 : 1,
+                }}
+              >
+                <Play size={12} />
+                {testingAudio ? '...' : 'Test'}
+              </button>
+            </SettingRow>
+            {audioError && (
+              <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                {audioError}
               </div>
             )}
           </Section>
