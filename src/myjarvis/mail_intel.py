@@ -12,9 +12,11 @@ check. Nothing here writes to a mailbox unless an explicit action
 
 from __future__ import annotations
 
+import email as email_lib
 import ipaddress
 import logging
 import re
+import smtplib
 import sqlite3
 import threading
 import time
@@ -276,6 +278,13 @@ def _connect() -> sqlite3.Connection:
                     )
                     """
                 )
+                # Attachment flag — added later; migrate existing databases.
+                try:
+                    conn.execute(
+                        "ALTER TABLE mail_items ADD COLUMN has_attachments INTEGER DEFAULT 0"
+                    )
+                except sqlite3.OperationalError:
+                    pass
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS mail_account_state (
@@ -294,6 +303,7 @@ def _connect() -> sqlite3.Connection:
 def _row_to_item(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
     item["reply_expected"] = bool(item.get("reply_expected"))
+    item["has_attachments"] = bool(item.get("has_attachments"))
     item["date"] = (
         datetime.fromtimestamp(item["date_ts"]).strftime("%Y-%m-%d %H:%M")
         if item.get("date_ts")
@@ -587,8 +597,8 @@ def _save_items(
                     account, uid, uidvalidity, message_id, subject, sender,
                     sender_addr, recipients, date_ts, category, priority,
                     reply_expected, reply_state, unsub_url, unsub_mailto,
-                    list_unsubscribe, state, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    list_unsubscribe, state, has_attachments, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(account, uidvalidity, uid) DO UPDATE SET
                     message_id=excluded.message_id,
                     subject=excluded.subject,
@@ -604,6 +614,7 @@ def _save_items(
                     unsub_mailto=excluded.unsub_mailto,
                     list_unsubscribe=excluded.list_unsubscribe,
                     state='unread',
+                    has_attachments=excluded.has_attachments,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -624,6 +635,7 @@ def _save_items(
                     item.get("unsub_mailto", ""),
                     item.get("list_unsubscribe", ""),
                     "unread",
+                    1 if item.get("has_attachments") else 0,
                     now,
                 ),
             )
@@ -688,6 +700,7 @@ def scan_account(
         }
         item["unsub_url"] = unsubscribe.get("url", "")
         item["unsub_mailto"] = unsubscribe.get("mailto", "")
+        item["has_attachments"] = bool(item.get("has_attachments"))
         item["reply_state"] = "" if not item["reply_expected"] else "unknown"
         items.append(item)
 
@@ -824,20 +837,39 @@ def _accounts_payload() -> Dict[str, Dict[str, Any]]:
     return payload
 
 
-def mailbox_snapshot() -> Dict[str, Any]:
-    """Return the catalogued unread mail, grouped per account."""
+def mailbox_snapshot(
+    query: str = "", include_read: bool = False
+) -> Dict[str, Any]:
+    """Return the catalogued mail, grouped per account.
+
+    ``query`` filters on subject, sender name and sender address. With
+    ``include_read`` the already-seen mail is returned as well; it shows as
+    read because the mailbox no longer reports it as unread.
+    """
     accounts = _accounts_payload()
     rows: List[sqlite3.Row] = []
     conn = None
+    states = ("unread", "read") if include_read else ("unread",)
+    needle = (query or "").strip().lower()
+    # Match on every word on its own, so "Benedikte De Mol" also finds a
+    # sender stored as "Benedikte Demol" and "bestelling" in the subject.
+    tokens = [token for token in needle.split() if token]
     try:
         conn = _connect()
-        rows = conn.execute(
-            """
-            SELECT * FROM mail_items
-            WHERE state = 'unread'
-            ORDER BY date_ts DESC
-            """
-        ).fetchall()
+        sql = (
+            "SELECT * FROM mail_items "
+            f"WHERE state IN ({', '.join('?' for _ in states)}) "
+        )
+        params: List[Any] = list(states)
+        for token in tokens:
+            sql += (
+                "AND (lower(subject) LIKE ? OR lower(sender) LIKE ? "
+                "OR lower(sender_addr) LIKE ?) "
+            )
+            like = f"%{token}%"
+            params.extend([like, like, like])
+        sql += "ORDER BY date_ts DESC"
+        rows = conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError:
         rows = []
     finally:
@@ -951,7 +983,7 @@ def get_item(account: str, uid: str) -> Optional[Dict[str, Any]]:
             row = conn.execute(
                 """
                 SELECT * FROM mail_items
-                WHERE account = ? AND uid = ? AND state = 'unread'
+                WHERE account = ? AND uid = ? AND state IN ('unread', 'read')
                 ORDER BY updated_at DESC LIMIT 1
                 """,
                 (account, uid),
@@ -982,6 +1014,167 @@ def read_message(account: str, uid: str) -> Dict[str, Any]:
     return {"ok": True, "account": account, "message": message}
 
 
+def _smtp_host(imap_host: str) -> str:
+    h = (imap_host or "").strip().lower()
+    if not h:
+        return ""
+    if "gmail" in h:
+        return "smtp.gmail.com"
+    if "outlook" in h or "office365" in h or "hotmail" in h:
+        return "smtp.office365.com"
+    if "yahoo" in h:
+        return "smtp.mail.yahoo.com"
+    if h.startswith("imap."):
+        return "smtp." + h[len("imap."):]
+    return h
+
+
+def _decode_header_value(value: str) -> str:
+    from email.header import decode_header as _dh
+
+    out = ""
+    for text, charset in _dh(value or ""):
+        if isinstance(text, bytes):
+            out += text.decode(charset or "utf-8", errors="replace")
+        else:
+            out += text
+    return out
+
+
+def send_reply(account: str, uid: str, body: str, subject: str = "") -> Dict[str, Any]:
+    """Send a reply to one catalogued mail over SMTP and mark it replied."""
+    connector = _find_account(account)
+    if connector is None:
+        return {"ok": False, "detail": f"Account '{account}' is niet verbonden."}
+    try:
+        email_address, password, host, port, security, validated = connector._resolve_connection()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "detail": str(exc)}
+    if not (email_address and password):
+        return {"ok": False, "detail": "Mailaccount is niet geconfigureerd."}
+    try:
+        raw = connector.fetch_message(uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not fetch mail %s/%s: %s", account, uid, exc)
+        return {"ok": False, "detail": str(exc)}
+
+    from email.utils import parseaddr
+
+    orig_subject = _decode_header_value(raw.get("Subject", ""))
+    orig_from = _decode_header_value(raw.get("From", ""))
+    orig_message_id = (raw.get("Message-ID") or "").strip()
+    recipient = parseaddr(orig_from)[1] or orig_from.strip()
+    if not recipient:
+        return {"ok": False, "detail": "Afzenderadres ontbreekt."}
+
+    reply_subject = subject.strip() if subject else orig_subject
+    if not reply_subject.lower().startswith("re:"):
+        reply_subject = "Re: " + reply_subject
+
+    smtp_host = _smtp_host(host)
+    if not smtp_host:
+        return {"ok": False, "detail": "SMTP-host kon niet worden bepaald."}
+
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["From"] = email_address
+    msg["To"] = recipient
+    msg["Subject"] = reply_subject
+    if orig_message_id:
+        msg["In-Reply-To"] = orig_message_id
+        msg["References"] = orig_message_id
+    msg.set_content(body or "")
+
+    last_error = None
+    for attempt in ("starttls", "ssl"):
+        try:
+            if attempt == "starttls":
+                with smtplib.SMTP(smtp_host, 587, timeout=30) as server:
+                    server.starttls()
+                    server.login(email_address, password)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP_SSL(smtp_host, 465, timeout=30) as server:
+                    server.login(email_address, password)
+                    server.send_message(msg)
+            last_error = None
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            logger.debug("SMTP send attempt %s failed: %s", attempt, exc)
+    if last_error is not None:
+        return {"ok": False, "detail": str(last_error)}
+
+    _mark_replied(account, uid)
+    return {"ok": True, "detail": "Antwoord verzonden."}
+
+
+def list_attachments(account: str, uid: str) -> Dict[str, Any]:
+    """List the files attached to one mail (metadata only)."""
+    connector = _find_account(account)
+    if connector is None:
+        return {"ok": False, "detail": f"Account '{account}' is niet verbonden."}
+    if not hasattr(connector, "fetch_message"):
+        return {"ok": False, "detail": "Deze mailbox kan geen bijlagen tonen."}
+    try:
+        message = connector.fetch_message(uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not fetch mail %s/%s: %s", account, uid, exc)
+        return {"ok": False, "detail": str(exc)}
+    attachments = []
+    for part in message.walk():
+        filename = part.get_filename()
+        if not filename:
+            continue
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, (bytes, bytearray)) or not payload:
+            continue
+        attachments.append(
+            {
+                "filename": filename,
+                "size": len(payload),
+                "content_type": part.get_content_type(),
+            }
+        )
+    return {"ok": True, "account": account, "uid": uid, "attachments": attachments}
+
+
+def get_attachment(
+    account: str, uid: str, filename: str
+) -> Dict[str, Any]:
+    """Fetch one attachment's bytes from a mail."""
+    connector = _find_account(account)
+    if connector is None:
+        return {"ok": False, "detail": f"Account '{account}' is niet verbonden."}
+    if not hasattr(connector, "fetch_message"):
+        return {"ok": False, "detail": "Deze mailbox kan geen bijlagen tonen."}
+    wanted = (filename or "").strip().lower()
+    if not wanted:
+        return {"ok": False, "detail": "Geen bestandsnaam opgegeven."}
+    try:
+        message = connector.fetch_message(uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not fetch mail %s/%s: %s", account, uid, exc)
+        return {"ok": False, "detail": str(exc)}
+    for part in message.walk():
+        part_name = (part.get_filename() or "").strip()
+        if part_name.lower() != wanted:
+            continue
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, (bytes, bytearray)) or not payload:
+            continue
+        return {
+            "ok": True,
+            "account": account,
+            "uid": uid,
+            "filename": part_name,
+            "content_type": part.get_content_type(),
+            "data": bytes(payload),
+        }
+    return {"ok": False, "detail": f"Bijlage '{filename}' niet gevonden."}
+
+
 def _mark_state(account: str, uid: str, state: str) -> None:
     try:
         with _connect() as conn:
@@ -993,6 +1186,19 @@ def _mark_state(account: str, uid: str, state: str) -> None:
             conn.commit()
     except sqlite3.OperationalError:
         logger.warning("Could not update mail state for %s/%s", account, uid)
+
+
+def _mark_replied(account: str, uid: str) -> None:
+    try:
+        with _connect() as conn:
+            conn.execute(
+                "UPDATE mail_items SET reply_state='replied', updated_at=? "
+                "WHERE account=? AND uid=?",
+                (time.time(), account, uid),
+            )
+            conn.commit()
+    except sqlite3.OperationalError:
+        logger.warning("Could not mark mail replied for %s/%s", account, uid)
 
 
 def perform_action(account: str, uid: str, action: str) -> Dict[str, Any]:
@@ -1113,10 +1319,30 @@ def start_background_scanner(interval: Optional[int] = None) -> bool:
     if interval is None:
         import os
 
-        try:
-            interval = int(os.environ.get(SCAN_INTERVAL_ENV, SCAN_INTERVAL_SECONDS))
-        except ValueError:
-            interval = SCAN_INTERVAL_SECONDS
+        env_value = os.environ.get(SCAN_INTERVAL_ENV)
+        if env_value is not None:
+            try:
+                interval = int(env_value)
+            except ValueError:
+                interval = SCAN_INTERVAL_SECONDS
+        else:
+            # Fall back to config.toml so the interval is editable without
+            # touching the launch agent environment.
+            try:
+                from myjarvis.core.config import load_config
+
+                cfg = load_config()
+                intervals = getattr(
+                    getattr(cfg, "digest", None), "connector_sync_intervals", {}
+                ) or {}
+                for key in ("mail", "imap", "gmail"):
+                    if key in intervals:
+                        interval = int(intervals[key])
+                        break
+                else:
+                    interval = SCAN_INTERVAL_SECONDS
+            except Exception:  # noqa: BLE001
+                interval = SCAN_INTERVAL_SECONDS
     _SCANNER_STARTED = True
     threading.Thread(
         target=_scan_loop, args=(interval,), daemon=True, name="mail-intel"
@@ -1150,8 +1376,10 @@ def purge_account(account: str) -> None:
 __all__ = [
     "MAX_ITEMS_PER_ACCOUNT",
     "classify_mail",
+    "get_attachment",
     "get_item",
     "invalidate_cache",
+    "list_attachments",
     "is_trusted_unsubscribe",
     "last_scan_at",
     "mail_accounts",

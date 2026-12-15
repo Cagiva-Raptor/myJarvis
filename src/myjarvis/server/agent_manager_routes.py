@@ -702,20 +702,44 @@ def _get_mcp_tools_locked(
         logger.warning("Failed to load config for MCP discovery: %s", exc)
         return openai_tools, adapters_by_name
 
-    if not app_config.tools.mcp.enabled or not app_config.tools.mcp.servers:
+    # Home Assistant is exposed as an MCP server (Streamable HTTP at
+    # /api/mcp) and its connection details live in the credential store,
+    # not in config.toml, so it can be wired up from the Settings UI.
+    from myjarvis.core.credentials import get_tool_credential
+
+    ha_url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    ha_token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    ha_verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    ha_verify = str(ha_verify_raw).strip().lower() not in ("false", "0", "no", "off") if ha_verify_raw is not None else True
+    ha_configured = bool(ha_url and ha_token)
+
+    if not app_config.tools.mcp.enabled and not ha_configured:
         return openai_tools, adapters_by_name
 
     from myjarvis.mcp.client import MCPClient
     from myjarvis.mcp.transport import StdioTransport, StreamableHTTPTransport
     from myjarvis.tools.mcp_adapter import MCPToolProvider
 
-    try:
-        server_list = resolve_mcp_servers(
-            app_config.tools.mcp.servers,
-            app_config._config_dir,
-        )
-    except (OSError, UnicodeError, ValueError, TypeError) as exc:
-        logger.warning("Failed to parse MCP server config: %s", exc)
+    server_list = []
+    if app_config.tools.mcp.enabled and app_config.tools.mcp.servers:
+        try:
+            server_list = resolve_mcp_servers(
+                app_config.tools.mcp.servers,
+                app_config._config_dir,
+            )
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
+            logger.warning("Failed to parse MCP server config: %s", exc)
+            server_list = []
+    if ha_configured:
+        server_list = list(server_list) + [
+            {
+                "name": "home_assistant",
+                "url": f"{str(ha_url).rstrip('/')}/api/mcp",
+                "token": ha_token,
+                "verify": ha_verify,
+            }
+        ]
+    if not server_list:
         return openai_tools, adapters_by_name
 
     for server_cfg in server_list:
@@ -730,7 +754,7 @@ def _get_mcp_tools_locked(
         client = None
         try:
             if url:
-                transport = StreamableHTTPTransport(url=url, token=token)
+                transport = StreamableHTTPTransport(url=url, token=token, verify=bool(cfg.get("verify", True)))
             elif command:
                 transport = StdioTransport(command=[command] + args)
             else:

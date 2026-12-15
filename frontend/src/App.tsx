@@ -9,6 +9,9 @@ import { AgentsPage } from './pages/AgentsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
 import { LogsPage } from './pages/LogsPage';
 import { MailPage } from './pages/MailPage';
+import { BrowserPage } from './pages/BrowserPage';
+import { CamerasPage } from './pages/CamerasPage';
+import { LoginPage } from './pages/LoginPage';
 import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
@@ -17,6 +20,7 @@ import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { TabBrainIcon } from './components/TabBrainIcon';
 import { track, hashId } from './lib/analytics';
+import { refreshAuth, useAuth } from './lib/auth';
 
 export default function App() {
   const [setupDone, setSetupDone] = useState(!isTauri());
@@ -39,6 +43,12 @@ export default function App() {
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const savings = useAppStore((s) => s.savings);
+  const auth = useAuth();
+
+  // Ask the server who is logged in before the first screen is drawn.
+  useEffect(() => {
+    void refreshAuth();
+  }, []);
 
   // Apply theme class to <html>
   useEffect(() => {
@@ -136,6 +146,22 @@ export default function App() {
     return <SetupScreen onReady={handleSetupReady} />;
   }
 
+  if (!auth.ready) {
+    return (
+      <div
+        className="min-h-screen w-full flex items-center justify-center text-sm"
+        style={{ background: 'var(--color-bg)', color: 'var(--color-text-tertiary)' }}
+      >
+        Connecting…
+      </div>
+    );
+  }
+
+  // Users exist on this machine and nobody is logged in yet.
+  if (auth.enabled && !auth.user) {
+    return <LoginPage />;
+  }
+
   return (
     <>
       <UpdateChecker />
@@ -150,6 +176,8 @@ export default function App() {
           <Route path="agents" element={<AgentsPage />} />
           <Route path="logs" element={<LogsPage />} />
           <Route path="mail" element={<MailPage />} />
+        <Route path="browser" element={<BrowserPage />} />
+        <Route path="cameras" element={<CamerasPage />} />
         </Route>
       </Routes>
       <Toaster position="bottom-right" />

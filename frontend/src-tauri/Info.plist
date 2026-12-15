@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- Hand control (Settings → Hand control) follows your hand with the
+       webcam. macOS asks for permission on first use and needs this text. -->
+  <key>NSCameraUsageDescription</key>
+  <string>myJarvis uses the camera to let you point, click and drag with your hand. Frames stay on this Mac.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <!-- The desktop API URL is user-configurable, so it cannot be represented

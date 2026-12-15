@@ -66,11 +66,11 @@ def test_cartesia_synthesize():
 # ---------------------------------------------------------------------------
 
 
-def test_kokoro_registered():
-    from myjarvis.speech.kokoro_tts import KokoroTTSBackend
+def test_kokoro_not_offered_by_default():
+    """Kokoro is no longer loaded, so it must never be picked as the voice."""
+    from myjarvis.speech._tts_discovery import TTS_BACKEND_ORDER
 
-    TTSRegistry.register_value("kokoro", KokoroTTSBackend)
-    assert TTSRegistry.contains("kokoro")
+    assert "kokoro" not in TTS_BACKEND_ORDER
 
 
 def test_kokoro_health_false_without_package():

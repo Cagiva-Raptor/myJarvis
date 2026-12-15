@@ -203,3 +203,60 @@ def websocket_authorized(websocket, expected_key: str) -> bool:  # noqa: ANN001
     because request targets commonly appear in access logs and browser history.
     """
     return authenticate_websocket(websocket, expected_key)[0]
+
+
+class SessionMiddleware(BaseHTTPMiddleware):
+    """Resolve the logged-in user for every request.
+
+    The desktop UI sends ``X-Jarvis-Session``; a browser also sends the
+    HttpOnly cookie. Requests without a session stay allowed by default, so
+    the local desktop shell and the tests keep working. Set
+    ``MYJARVIS_REQUIRE_LOGIN=1`` to refuse unauthenticated ``/v1`` calls.
+    """
+
+    _EXEMPT_PREFIXES = (
+        "/v1/auth/",
+        "/v1/vision/faces/identify",
+        "/health",
+        "/metrics",
+        "/docs",
+        "/openapi.json",
+        "/redoc",
+    )
+
+    async def dispatch(self, request: Request, call_next):  # noqa: ANN001
+        token = (
+            request.headers.get("X-Jarvis-Session")
+            or request.cookies.get("myjarvis_session")
+            or ""
+        ).strip()
+        user = None
+        if token:
+            try:
+                from myjarvis.core import users as user_store
+
+                user = await __import__("asyncio").to_thread(
+                    user_store.session_user, token
+                )
+            except Exception:  # noqa: BLE001 - a broken db must not block traffic
+                logger.exception("Session lookup failed")
+        request.state.user = user
+
+        if not user and _login_required() and self._needs_login(request):
+            return JSONResponse({"detail": "Log in first"}, status_code=401)
+        return await call_next(request)
+
+    def _needs_login(self, request: Request) -> bool:
+        path = request.url.path
+        if not (path.startswith("/v1/") or path.startswith("/api/")):
+            return False
+        return not any(path.startswith(prefix) for prefix in self._EXEMPT_PREFIXES)
+
+
+def _login_required() -> bool:
+    return os.environ.get("MYJARVIS_REQUIRE_LOGIN", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )

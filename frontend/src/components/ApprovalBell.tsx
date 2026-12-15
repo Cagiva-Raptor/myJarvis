@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, XCircle } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router';
+import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, XCircle, Cctv } from 'lucide-react';
 import { approveAction, denyAction, fetchPendingApprovals } from '../lib/api';
+import { CHROME_Z_INDEX } from '../lib/zIndex';
+import { HandCameraIndicator } from './HandCameraIndicator';
+import { FaceCameraIndicator } from './FaceCameraIndicator';
 import type { PendingApproval } from '../lib/api';
 
 const TIER_STYLES: Record<string, { label: string; color: string; bg: string }> = {
@@ -25,7 +30,12 @@ export function ApprovalBell() {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [processing, setProcessing] = useState<Record<string, boolean>>({});
+  const [scopeMenu, setScopeMenu] = useState<string | null>(null);
+  const [scopeMenuRect, setScopeMenuRect] = useState<{ top: number; left: number } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -44,19 +54,48 @@ export function ApprovalBell() {
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const target = e.target as Node;
+      if (containerRef.current && containerRef.current.contains(target)) return;
+      if (scopeMenuRef.current && scopeMenuRef.current.contains(target)) return;
+      setOpen(false);
+      setScopeMenu(null);
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
 
-  const handleApprove = async (id: string) => {
-    setProcessing(p => ({ ...p, [id]: true }));
+  const afterDecision = async (id: string) => {
     try {
-      await approveAction(id);
-      setApprovals(prev => prev.filter(a => a.id !== id));
+      const next = await fetchPendingApprovals();
+      setApprovals(next);
+      if (next.length === 0) setOpen(false);
+    } catch {
+      setApprovals(prev => {
+        const next = prev.filter(a => a.id !== id);
+        if (next.length === 0) setOpen(false);
+        return next;
+      });
+    }
+  };
+
+  const handleApprove = async (id: string, scope: string = 'once') => {
+    setProcessing(p => ({ ...p, [id]: true }));
+    setScopeMenu(null);
+    setScopeMenuRect(null);
+    try {
+      const result = await approveAction(id, scope);
+      if (result?.remembered?.label) {
+        setNotice(`Remembered: ${result.remembered.label}`);
+        window.setTimeout(() => setNotice(null), 4000);
+      } else {
+        setNotice('Approved');
+        window.setTimeout(() => setNotice(null), 2000);
+      }
+      await afterDecision(id);
+    } catch (e: any) {
+      const msg = e?.message || 'Approve failed';
+      setNotice(`Error: ${msg}`);
+      window.setTimeout(() => setNotice(null), 5000);
     } finally {
       setProcessing(p => ({ ...p, [id]: false }));
     }
@@ -66,7 +105,11 @@ export function ApprovalBell() {
     setProcessing(p => ({ ...p, [id]: true }));
     try {
       await denyAction(id);
-      setApprovals(prev => prev.filter(a => a.id !== id));
+      await afterDecision(id);
+    } catch (e: any) {
+      const msg = e?.message || 'Deny failed';
+      setNotice(`Error: ${msg}`);
+      window.setTimeout(() => setNotice(null), 5000);
     } finally {
       setProcessing(p => ({ ...p, [id]: false }));
     }
@@ -75,8 +118,22 @@ export function ApprovalBell() {
   const count = approvals.length;
 
   return (
-    <div ref={containerRef} className="fixed top-2 right-3 z-40">
-      {/* Bell trigger */}
+    <div
+      ref={containerRef}
+      className="fixed top-2 right-3 flex items-center gap-1"
+      style={{ zIndex: open ? 1000 : CHROME_Z_INDEX }}
+    >
+      <button
+        onClick={() => navigate('/cameras')}
+        className="p-2 rounded-lg transition-colors cursor-pointer"
+        title="Cameras"
+        aria-label="Open the cameras view"
+        style={{ color: 'var(--color-text-secondary)' }}
+      >
+        <Cctv size={17} />
+      </button>
+      <HandCameraIndicator />
+      <FaceCameraIndicator />
       <button
         onClick={() => setOpen(o => !o)}
         className="relative p-2 rounded-lg transition-colors cursor-pointer"
@@ -101,7 +158,6 @@ export function ApprovalBell() {
         )}
       </button>
 
-      {/* Dropdown */}
       {open && (
         <div
           className="absolute right-0 top-full mt-1 rounded-xl shadow-2xl overflow-hidden flex flex-col"
@@ -112,7 +168,6 @@ export function ApprovalBell() {
             border: '1px solid var(--color-border)',
           }}
         >
-          {/* Header */}
           <div
             className="flex items-center justify-between px-4 py-3 shrink-0"
             style={{ borderBottom: '1px solid var(--color-border)' }}
@@ -136,7 +191,21 @@ export function ApprovalBell() {
             )}
           </div>
 
-          {/* Body */}
+          {notice && (
+            <div
+              className="px-4 py-2 text-[11px] shrink-0"
+              style={{
+                color: notice.startsWith('Error') ? 'var(--color-error)' : 'var(--color-success)',
+                background: notice.startsWith('Error')
+                  ? 'color-mix(in srgb, var(--color-error) 8%, transparent)'
+                  : 'color-mix(in srgb, var(--color-success) 8%, transparent)',
+                borderBottom: '1px solid var(--color-border)',
+              }}
+            >
+              {notice}
+            </div>
+          )}
+
           <div className="overflow-y-auto flex-1">
             {count === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 gap-2">
@@ -151,6 +220,7 @@ export function ApprovalBell() {
                 const isExpanded = !!expanded[action.id];
                 const isLoading = !!processing[action.id];
                 const hasPayload = Object.keys(action.payload ?? {}).length > 0;
+                const alwaysScopes = (action.scopes ?? []).filter(s => s.kind !== 'once');
 
                 return (
                   <div
@@ -160,7 +230,6 @@ export function ApprovalBell() {
                       borderBottom: idx < count - 1 ? '1px solid var(--color-border)' : 'none',
                     }}
                   >
-                    {/* Row 1: action type + tier + time */}
                     <div className="flex items-center justify-between mb-1.5">
                       <span
                         className="text-[11px] font-mono font-semibold"
@@ -185,7 +254,6 @@ export function ApprovalBell() {
                       </div>
                     </div>
 
-                    {/* Description */}
                     <p
                       className="text-[13px] mb-2.5 leading-snug"
                       style={{ color: 'var(--color-text)' }}
@@ -193,7 +261,6 @@ export function ApprovalBell() {
                       {action.description}
                     </p>
 
-                    {/* Expandable payload */}
                     {hasPayload && (
                       <button
                         className="flex items-center gap-1 text-[11px] mb-2 cursor-pointer"
@@ -223,8 +290,7 @@ export function ApprovalBell() {
                       </pre>
                     )}
 
-                    {/* Approve / Deny */}
-                    <div className="flex gap-2">
+                    <div className="relative flex gap-2">
                       <button
                         onClick={() => handleApprove(action.id)}
                         disabled={isLoading}
@@ -238,6 +304,26 @@ export function ApprovalBell() {
                         <CheckCircle size={12} />
                         Approve
                       </button>
+                      {alwaysScopes.length > 0 && (
+                        <button
+                          onClick={(e) => {
+                            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                            setScopeMenuRect({ top: rect.bottom + 4, left: rect.left });
+                            setScopeMenu(scopeMenu === action.id ? null : action.id);
+                          }}
+                          disabled={isLoading}
+                          title="Approve always…"
+                          aria-label="Approve always"
+                          className="px-2 flex items-center justify-center rounded-lg cursor-pointer disabled:opacity-40"
+                          style={{
+                            background: 'color-mix(in srgb, var(--color-success) 8%, transparent)',
+                            color: 'var(--color-success)',
+                            border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
+                          }}
+                        >
+                          <ChevronDown size={12} />
+                        </button>
+                      )}
                       <button
                         onClick={() => handleDeny(action.id)}
                         disabled={isLoading}
@@ -258,6 +344,46 @@ export function ApprovalBell() {
             )}
           </div>
         </div>
+      )}
+
+      {scopeMenu && scopeMenuRect && createPortal(
+        <div
+          ref={scopeMenuRef}
+          className="rounded-xl shadow-2xl overflow-hidden"
+          style={{
+            position: 'fixed',
+            top: scopeMenuRect.top,
+            left: scopeMenuRect.left,
+            width: '300px',
+            background: 'var(--color-bg-secondary)',
+            border: '1px solid var(--color-border)',
+            zIndex: 9999,
+          }}
+        >
+          <div
+            className="px-3 py-2 text-[11px] font-semibold"
+            style={{
+              color: 'var(--color-text-secondary)',
+              borderBottom: '1px solid var(--color-border)',
+            }}
+          >
+            Approve always?
+          </div>
+          {approvals
+            .find(a => a.id === scopeMenu)
+            ?.scopes?.filter(s => s.kind !== 'once')
+            .map(scope => (
+              <button
+                key={`${scope.kind}:${scope.value ?? '*'}`}
+                onClick={() => handleApprove(scopeMenu, scope.kind)}
+                className="block w-full text-left px-3 py-2 text-[12px] cursor-pointer hover:opacity-80"
+                style={{ color: 'var(--color-text)' }}
+              >
+                {scope.label}
+              </button>
+            ))}
+        </div>,
+        document.body,
       )}
     </div>
   );

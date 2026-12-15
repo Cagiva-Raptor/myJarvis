@@ -157,6 +157,17 @@ class FileWriteTool(BaseTool):
                     success=False,
                 )
 
+        # Keep the old bytes so the write can be undone.
+        previous: Optional[bytes] = None
+        before_size = 0
+        if path.exists():
+            try:
+                before_size = path.stat().st_size
+                if mode == "write":
+                    previous = path.read_bytes()
+            except OSError:
+                previous = None
+
         if mode == "write":
             try:
                 from myjarvis._rust_bridge import get_rust_module
@@ -195,6 +206,10 @@ class FileWriteTool(BaseTool):
                     content=f"Write error: {exc}",
                     success=False,
                 )
+
+        from myjarvis.tools.undo import record_file_write
+
+        record_file_write(path, previous, mode, before_size=before_size)
 
         # Get final file size
         try:

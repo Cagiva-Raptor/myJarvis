@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { useNavigate } from 'react-router';
 import { Send, Square, Paperclip, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
@@ -14,6 +15,9 @@ import { MicButton } from './MicButton';
 import { HudFrame } from '../HudChrome';
 import { detectLanguage, replyInstruction } from '../../lib/language';
 import { useSpeech } from '../../hooks/useSpeech';
+import { stopAllSpeech } from '../../lib/tts-stream';
+import { enqueueMessage, queueSize, readQueue, removeFromQueue } from '../../lib/offline-queue';
+import { runLocalCommand } from '../../lib/local-commands';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -96,7 +100,22 @@ function useResearchCorpusSync(enabled: boolean): {
 }
 
 export function InputArea() {
+  const navigate = useNavigate();
   const [input, setInput] = useState('');
+  const [online, setOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  }, []);
+  const [queuedCount, setQueuedCount] = useState<number>(() => queueSize());
   const [attachments, setAttachments] = useState<Array<{ name: string; content: string }>>([]);
   const [imageAttachments, setImageAttachments] = useState<Array<{ name: string; dataUrl: string }>>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -180,6 +199,23 @@ export function InputArea() {
     }
   }, [speechError]);
 
+  // Lip-reading: fill the prompt bar with text transcribed from silent video.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text;
+      if (text) {
+        setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+      }
+    };
+    window.addEventListener('myjarvis-lipread-text', handler);
+    return () => window.removeEventListener('myjarvis-lipread-text', handler);
+  }, []);
+
+  // Share recording state with the global HUD ring.
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('myjarvis-speech-state', { detail: speechState }));
+  }, [speechState]);
+
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -189,6 +225,8 @@ export function InputArea() {
 
   const stopStreaming = useCallback(() => {
     abortRef.current?.abort();
+    // Also silence the narrator: a stopped reply must not speak on.
+    stopAllSpeech();
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -197,6 +235,11 @@ export function InputArea() {
   }, [resetStream]);
 
   const sendMessage = useCallback(async (override?: string) => {
+    // Barge-in: a new request always silences the previous spoken reply.
+    stopAllSpeech();
+    // The bar shows on every view, but the answer appears in the chat. Go
+    // there before the reply starts, so the user sees it.
+    if (window.location.pathname !== '/') navigate('/');
     // Inline any attached files into the message so the model can read them.
     let combined = (override ?? input).trim();
     if (attachments.length > 0) {
@@ -212,6 +255,36 @@ export function InputArea() {
     const content = combined.trim() || (imageList.length > 0 ? '' : '');
     if (!content && imageList.length === 0) return;
     if (streamState.isStreaming) return;
+
+    // Browser-only settings (hand control, camera) cannot be changed by the
+    // model, so short commands such as "zet hand tracking aan" run here.
+    const localReply = runLocalCommand(content);
+    if (localReply) {
+      const convId = activeId ?? createConversation(selectedModel || undefined);
+      setInput('');
+      setAttachments([]);
+      setImageAttachments([]);
+      addMessage(convId, { id: generateId(), role: 'user', content, timestamp: Date.now() });
+      addMessage(convId, {
+        id: generateId(),
+        role: 'assistant',
+        content: localReply,
+        timestamp: Date.now(),
+      });
+      toast.success(localReply);
+      return;
+    }
+
+    // Offline: keep the message and send it when the connection returns.
+    if (!online) {
+      enqueueMessage(content);
+      setQueuedCount(queueSize());
+      setInput('');
+      setAttachments([]);
+      setImageAttachments([]);
+      toast.success('Offline — message queued and will send when you reconnect.');
+      return;
+    }
     if (!selectedModel) {
       toast.error('Pick a model first (⌘K)');
       return;
@@ -653,14 +726,28 @@ export function InputArea() {
     setLastReplyLanguage,
     setLastInputWasVoice,
     attachments,
+    navigate,
   ]);
 
   // Keep a ref to the latest sendMessage for the auto-send-on-silence path.
   sendMessageRef.current = sendMessage;
 
+  // Quick actions (morning briefing, etc.) dispatch a prompt to send.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const prompt = (e as CustomEvent<string>).detail;
+      if (typeof prompt === 'string' && prompt.trim()) {
+        void sendMessage(prompt);
+      }
+    };
+    window.addEventListener('myjarvis-quick-send', handler);
+    return () => window.removeEventListener('myjarvis-quick-send', handler);
+  }, [sendMessage]);
+
   // A finished recording is sent straight away: the mic button *is* the send
   // button for voice input, so the transcript never sits in the textarea.
   const handleMicClick = useCallback(async () => {
+    if (!speechEnabled || !speechAvailable || streamState.isStreaming) return;
     if (speechState === 'recording') {
       try {
         const text = (await stopRecording()).trim();
@@ -673,9 +760,109 @@ export function InputArea() {
         // Error is captured in useSpeech
       }
     } else {
+      // Barge-in: talking over Jarvis stops the voice immediately.
+      stopAllSpeech();
       await startRecording();
     }
-  }, [speechState, startRecording, stopRecording, sendMessage]);
+  }, [
+    speechEnabled,
+    speechAvailable,
+    streamState.isStreaming,
+    speechState,
+    startRecording,
+    stopRecording,
+    sendMessage,
+  ]);
+
+  // The global HUD ring acts like the audio button when its center is pressed.
+  useEffect(() => {
+    const handler = () => {
+      void handleMicClick();
+    };
+    window.addEventListener('myjarvis-mic-toggle', handler);
+    return () => window.removeEventListener('myjarvis-mic-toggle', handler);
+  }, [handleMicClick]);
+
+  // Push-to-talk: hold Ctrl+Space to record, release to transcribe and send.
+  // Ignored while a text field has focus, so the shortcut never eats a key
+  // the user meant for the composer.
+  useEffect(() => {
+    let holding = false;
+    const onDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !e.ctrlKey || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
+      if (!speechEnabled || !speechAvailable || streamState.isStreaming) return;
+      if (speechState !== 'idle') return;
+      e.preventDefault();
+      holding = true;
+      stopAllSpeech();
+      void startRecording();
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !holding) return;
+      holding = false;
+      void (async () => {
+        try {
+          const text = (await stopRecording()).trim();
+          if (text) {
+            voiceInputRef.current = true;
+            setInput('');
+            await sendMessage(text);
+          }
+        } catch {
+          // Recording already stopped (for example by silence detection).
+        }
+      })();
+    };
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+    };
+  }, [
+    speechEnabled,
+    speechAvailable,
+    speechState,
+    streamState.isStreaming,
+    startRecording,
+    stopRecording,
+    sendMessage,
+  ]);
+
+  // Send queued messages once the connection is back. Runs on mount too, so a
+  // reload while offline does not strand the queue.
+  useEffect(() => {
+    let flushing = false;
+    const flush = async () => {
+      if (flushing || !navigator.onLine) return;
+      const items = readQueue();
+      if (items.length === 0) {
+        setQueuedCount(0);
+        return;
+      }
+      flushing = true;
+      try {
+        for (const item of items) {
+          if (!navigator.onLine) break;
+          await sendMessageRef.current?.(item.text);
+          removeFromQueue(item.id);
+          setQueuedCount(queueSize());
+        }
+      } finally {
+        flushing = false;
+      }
+    };
+    const onOnline = () => {
+      setOnline(true);
+      void flush();
+    };
+    window.addEventListener('online', onOnline);
+    void flush();
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -921,9 +1108,21 @@ export function InputArea() {
         )}
       </HudFrame>
       <div
-        className="flex items-center justify-center mt-2"
+        className="flex items-center justify-center mt-2 gap-3"
         style={{ color: 'var(--color-text-tertiary)', fontFamily: 'var(--font-hud)', fontSize: 10 }}
       >
+        {!online && (
+          <span
+            style={{
+              color: 'var(--color-error)',
+              border: '1px solid color-mix(in srgb, var(--color-error) 40%, transparent)',
+              borderRadius: 2,
+              padding: '1px 6px',
+            }}
+          >
+            OFFLINE — messages will be queued{queuedCount > 0 ? ` (${queuedCount} waiting)` : ''}
+          </span>
+        )}
         <span>
           <kbd className="font-mono">Enter</kbd> to send &middot;{' '}
           <kbd className="font-mono">Shift+Enter</kbd> for new line

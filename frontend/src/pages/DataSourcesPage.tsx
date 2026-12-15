@@ -24,7 +24,11 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
-import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
+import {
+  listConnectors, connectSource, disconnectSourceUntilComplete, getConnector,
+  getSyncStatus, triggerSync, startServerOAuth,
+  acknowledgeConnectorAlert, clearConnectorAlertAck,
+} from '../lib/connectors-api';
 
 // ---------------------------------------------------------------------------
 // Inline connect form (reused from AgentsPage pattern)
@@ -570,7 +574,8 @@ function metaFor(connectorId: string) {
 // Connectors that are messaging channels rather than data sources. Their
 // setup lives on the Messaging Channels tab; the Slack connector still
 // belongs there because it indexes message history the assistant can search.
-const MESSAGING_CONNECTOR_IDS: string[] = ['slack', 'whatsapp'];
+// iMessage belongs there too: it reads the macOS Messages history.
+const MESSAGING_CONNECTOR_IDS: string[] = ['slack', 'whatsapp', 'imessage'];
 
 // Secondary label behind a connected source's name: the mailbox address for
 // email accounts, the cluster size for a Proxmox node. Empty when the
@@ -832,6 +837,7 @@ export function SyncStatusDisplay({
   connectorId,
   disabled = false,
   onSyncTriggered,
+  onSyncStatusRefresh,
 }: {
   chunks: number;
   sync: SyncStatus | undefined;
@@ -839,9 +845,32 @@ export function SyncStatusDisplay({
   connectorId: string;
   disabled?: boolean;
   onSyncTriggered: () => void;
+  /** Reload the sync status right after the seen-state changed. */
+  onSyncStatusRefresh?: () => void;
 }) {
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState('');
+  const [ackBusy, setAckBusy] = useState(false);
+
+  // "Mark as seen": an alert the user already looked at stays visible, but as
+  // a warning instead of an error. "Mark as unseen" brings the red state back.
+  const handleAcknowledge = async () => {
+    if (disabled || ackBusy || !sync?.error) return;
+    setAckBusy(true);
+    setSyncError('');
+    try {
+      if (sync.acknowledged) {
+        await clearConnectorAlertAck(connectorId);
+      } else {
+        await acknowledgeConnectorAlert(connectorId, sync.error);
+      }
+      onSyncStatusRefresh?.();
+    } catch (err: any) {
+      setSyncError(err.message || 'Could not change the seen state');
+    } finally {
+      setAckBusy(false);
+    }
+  };
 
   const handleSync = async () => {
     if (disabled || sync?.state === 'stopping') return;
@@ -918,22 +947,43 @@ export function SyncStatusDisplay({
         </div>
       );
     }
+    const ackEnabled = Boolean(sync.acknowledged);
+    const tone = ackEnabled ? 'var(--color-warning)' : 'var(--color-error)';
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-error)', marginBottom: 4 }}>
-          Error: {sync.error}
+        <div style={{ fontSize: 12.5, fontWeight: 600, color: tone, marginBottom: 4 }}>
+          {ackEnabled ? 'Seen: ' : 'Error: '}{sync.error}
         </div>
-        <button
-          onClick={handleSync}
-          disabled={syncing || disabled}
-          style={{
-            fontSize: 10, padding: '2px 10px',
-            background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-            border: 'none', borderRadius: 3,
-            cursor: syncing || disabled ? 'default' : 'pointer', fontWeight: 600,
-            opacity: syncing || disabled ? 0.5 : 1,
-          }}
-        >{syncing ? 'Retrying...' : 'Retry Sync'}</button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            onClick={handleSync}
+            disabled={syncing || disabled}
+            style={{
+              fontSize: 10, padding: '2px 10px',
+              background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
+              border: 'none', borderRadius: 3,
+              cursor: syncing || disabled ? 'default' : 'pointer', fontWeight: 600,
+              opacity: syncing || disabled ? 0.5 : 1,
+            }}
+          >{syncing ? 'Retrying...' : 'Retry Sync'}</button>
+          <button
+            onClick={handleAcknowledge}
+            disabled={ackBusy || disabled}
+            style={{
+              fontSize: 10, padding: '2px 10px',
+              background: 'transparent', color: tone,
+              border: `1px solid color-mix(in srgb, ${tone} 45%, transparent)`,
+              borderRadius: 3,
+              cursor: ackBusy || disabled ? 'default' : 'pointer', fontWeight: 600,
+              opacity: ackBusy || disabled ? 0.5 : 1,
+            }}
+          >{ackBusy ? '…' : ackEnabled ? 'Mark as unseen' : 'Mark as seen'}</button>
+        </div>
+        {syncError && (
+          <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+            {syncError}
+          </div>
+        )}
       </div>
     );
   }
@@ -1059,9 +1109,12 @@ export function SyncStatusDisplay({
 
 function DataSourcesSection({
   connectorIds = null,
+  hideUnconnected = false,
 }: {
   /** When set, only these connectors are rendered (used by the Messaging tab). */
   connectorIds?: readonly string[] | null;
+  /** Hide the "Available" list, e.g. when the caller shows its own setup cards. */
+  hideUnconnected?: boolean;
 } = {}) {
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
@@ -1305,10 +1358,32 @@ function DataSourcesSection({
     : unifiedConnectors.filter((c) => !MESSAGING_CONNECTOR_IDS.includes(c.connector_id));
 
   const connected = scopedConnectors.filter((c) => c.connected);
+  // A source that fails — a Proxmox node that is down, a mailbox that refuses
+  // the login — is what the user needs to see first, so those cards rise to the
+  // top of the list. The sort is stable, so the rest keeps its usual order.
+  // A failing source rises to the top. An alert the user already marked as
+  // seen stays a warning (orange) and sorts below fresh errors, but it no
+  // longer counts as "needs attention".
+  const alertLevel = (connectorId: string): 'error' | 'warning' | 'none' => {
+    const sync = syncStatuses[connectorId];
+    if (!sync?.error) return 'none';
+    return sync.acknowledged ? 'warning' : 'error';
+  };
+  const alertRank = (connectorId: string) => {
+    const level = alertLevel(connectorId);
+    return level === 'error' ? 0 : level === 'warning' ? 1 : 2;
+  };
+  const connectedSorted = [...connected].sort(
+    (a, b) => alertRank(a.connector_id) - alertRank(b.connector_id),
+  );
+  const attentionCount = connected.filter((c) => alertLevel(c.connector_id) === 'error').length;
+  const seenCount = connected.filter((c) => alertLevel(c.connector_id) === 'warning').length;
   const notConnectedBase = scopedConnectors.filter((c) => !c.connected);
   // Always show the upload card in the not-connected list (it has no backend connector)
   const uploadEntry = { connector_id: 'upload', display_name: 'Upload / Paste', connected: false, chunks: 0, auth_type: 'local' };
-  const notConnected = connectorIds
+  const notConnected = hideUnconnected
+    ? notConnectedBase.filter(() => false)
+    : connectorIds
     ? notConnectedBase
     : notConnectedBase.some((c) => c.connector_id === 'upload')
       ? notConnectedBase
@@ -1348,23 +1423,56 @@ function DataSourcesSection({
           <div className="hud-label mb-2 flex items-center gap-2">
             <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'var(--color-success)' }} />
             Connected · {connected.length}
+            {attentionCount > 0 && (
+              <span
+                style={{
+                  padding: '1px 7px',
+                  fontSize: 9,
+                  borderRadius: 3,
+                  color: 'var(--color-error)',
+                  background: 'color-mix(in srgb, var(--color-error) 16%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--color-error) 45%, transparent)',
+                }}
+              >
+                {attentionCount} NEEDS ATTENTION
+              </span>
+            )}
+            {seenCount > 0 && (
+              <span
+                style={{
+                  padding: '1px 7px',
+                  fontSize: 9,
+                  borderRadius: 3,
+                  color: 'var(--color-warning)',
+                  background: 'color-mix(in srgb, var(--color-warning) 16%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--color-warning) 45%, transparent)',
+                }}
+              >
+                {seenCount} SEEN
+              </span>
+            )}
           </div>
           <div className="flex flex-col gap-2">
-          {connected.map((c) => {
+          {connectedSorted.map((c) => {
             const meta = metaFor(c.connector_id);
             const accountLabel = accountLabelFor(c);
             const unit = meta?.unitLabel || 'items';
             const sync = syncStatuses[c.connector_id];
-            const hasError = !!sync?.error;
+            const level = alertLevel(c.connector_id);
+            const tone = level === 'error' ? 'var(--color-error)' : 'var(--color-warning)';
             return (
               <div
                 key={c.connector_id}
                 className="hud-panel"
-                style={{
-                  borderColor: hasError
-                    ? 'color-mix(in srgb, var(--color-error) 28%, transparent)'
-                    : 'var(--color-border)',
-                }}
+                style={
+                  level !== 'none'
+                    ? {
+                      borderColor: `color-mix(in srgb, ${tone} 60%, transparent)`,
+                      background: `color-mix(in srgb, ${tone} 7%, transparent)`,
+                      boxShadow: `inset 3px 0 0 ${tone}`,
+                    }
+                    : { borderColor: 'var(--color-border)' }
+                }
               >
                 <div style={{
                   padding: '14px 18px',
@@ -1378,6 +1486,24 @@ function DataSourcesSection({
                           {' - '}{accountLabel}
                         </span>
                       )}
+                      {level !== 'none' && (
+                        <span
+                          style={{
+                            marginLeft: 8,
+                            padding: '1px 6px',
+                            fontSize: 9,
+                            fontWeight: 700,
+                            letterSpacing: '0.1em',
+                            verticalAlign: 'middle',
+                            borderRadius: 3,
+                            color: tone,
+                            background: `color-mix(in srgb, ${tone} 16%, transparent)`,
+                            border: `1px solid color-mix(in srgb, ${tone} 45%, transparent)`,
+                          }}
+                        >
+                          {level === 'error' ? 'NEEDS ATTENTION' : 'SEEN'}
+                        </span>
+                      )}
                     </div>
                     <SyncStatusDisplay
                       chunks={c.chunks}
@@ -1386,6 +1512,7 @@ function DataSourcesSection({
                       connectorId={c.connector_id}
                       disabled={connectorActionsBusy}
                       onSyncTriggered={loadConnectors}
+                      onSyncStatusRefresh={loadSyncStatuses}
                     />
                     {disconnectError?.id === c.connector_id && (
                       <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
@@ -1710,7 +1837,9 @@ function SendBlueSection({
   onDone: () => void;
   onRemove: (id: string) => void;
 }) {
-  const [step, setStep] = useState(0);
+  // -1 = collapsed. The wizard starts closed so an unused channel does not
+  // take up the whole Messaging tab.
+  const [step, setStep] = useState(-1);
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
   const [phone, setPhone] = useState('');
@@ -1920,7 +2049,7 @@ function SendBlueSection({
         } catch { /* */ }
       }
       onDone();
-      setStep(0);
+      setStep(-1);
       setApiKey('');
       setApiSecret('');
       setPhone('');
@@ -2075,18 +2204,49 @@ function MessagingSection({ agentId }: { agentId: string }) {
     fontSize: 12, boxSizing: 'border-box',
   };
 
+  const sendblueBinding = bindings.find((b) => b.channel_type === 'sendblue');
+  const cachedConnectors = useAppStore((s) => s.cachedConnectors) ?? [];
+  const hasConnectedHistory = cachedConnectors.some(
+    (c) => MESSAGING_CONNECTOR_IDS.includes(c.connector_id) && c.connected,
+  );
+
+  // A channel that already works belongs at the top, above the channels the
+  // user still has to set up. Without this, a connected Slack sat below the
+  // SendBlue setup card.
+  const orderedChannels = [...MESSAGING_CHANNELS].sort((a, b) => {
+    const aActive = bindings.some((x) => x.channel_type === a.type) ? 1 : 0;
+    const bActive = bindings.some((x) => x.channel_type === b.type) ? 1 : 0;
+    return bActive - aActive;
+  });
+
+  const sendblueCard = (
+    <SendBlueSection
+      agentId={agentId}
+      binding={sendblueBinding}
+      onDone={loadBindings}
+      onRemove={(id) => { unbindAgentChannel(agentId, id).then(loadBindings).catch(() => {}); }}
+    />
+  );
+
   return (
     <div>
-      {/* SendBlue */}
-      <SendBlueSection
-        agentId={agentId}
-        binding={bindings.find((b) => b.channel_type === 'sendblue')}
-        onDone={loadBindings}
-        onRemove={(id) => { unbindAgentChannel(agentId, id).then(loadBindings).catch(() => {}); }}
-      />
+      {/* Connected channels first: SendBlue only when it has a binding. */}
+      {sendblueBinding && sendblueCard}
+
+      {/* Message history: only the connected channels, so nothing that still
+          needs setup sits above a channel that already works. */}
+      {hasConnectedHistory && (
+        <div style={{ marginBottom: 18 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>Message history</div>
+          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+            Messages from connected channels are indexed so your agent can search them.
+          </div>
+          <DataSourcesSection connectorIds={MESSAGING_CONNECTOR_IDS} hideUnconnected />
+        </div>
+      )}
 
       {/* Other messaging channels */}
-      {MESSAGING_CHANNELS.map((ch) => {
+      {orderedChannels.map((ch) => {
         const binding = bindings.find((b) => b.channel_type === ch.type);
         const cfg = (binding?.config || {}) as Record<string, unknown>;
         const isSetup = setupType === ch.type;
@@ -2234,16 +2394,8 @@ function MessagingSection({ agentId }: { agentId: string }) {
         );
       })}
 
-      {/* Slack and WhatsApp index their message history into memory. They are
-          messaging channels, so their setup lives on this tab rather than in
-          the Data Sources list. */}
-      <div style={{ marginTop: 22 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>Message history</div>
-        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-          Index Slack and WhatsApp messages so your agent can search them alongside your other sources. WhatsApp links through WhatsApp Web: scan the QR code with your phone.
-        </div>
-        <DataSourcesSection connectorIds={MESSAGING_CONNECTOR_IDS} />
-      </div>
+      {/* Channels still to set up come last. */}
+      {!sendblueBinding && sendblueCard}
     </div>
   );
 }
@@ -2633,42 +2785,53 @@ function MemorySection() {
 
 export function DataSourcesPage() {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [activeTab, setActiveTab] = useState<'sources' | 'messaging' | 'memory'>('sources');
   const [creatingAgent, setCreatingAgent] = useState(false);
+  // One create at a time, even when the effect runs again before the first finishes.
+  const creatingRef = useRef<Promise<string | null> | null>(null);
 
   const loadAgents = useCallback(() => {
-    fetchManagedAgents().then(setAgents).catch(() => {});
+    fetchManagedAgents()
+      .then((list) => setAgents(list))
+      .catch(() => {})
+      .finally(() => setAgentsLoaded(true));
   }, []);
 
   useEffect(() => { loadAgents(); }, [loadAgents]);
 
   // Pick the first agent for messaging channel bindings.
-  // If none exists and user opens Messaging tab, auto-create a default one.
   const firstAgent = agents[0];
 
-  const ensureAgent = useCallback(async (): Promise<string | null> => {
-    if (firstAgent) return firstAgent.id;
+  // Creates the default agent only after the list has loaded and is empty.
+  // Checking before the load finished made every tab switch add another agent.
+  const ensureAgent = useCallback((): Promise<string | null> => {
+    if (firstAgent) return Promise.resolve(firstAgent.id);
+    if (creatingRef.current) return creatingRef.current;
     setCreatingAgent(true);
-    try {
-      const agent = await createManagedAgent({
-        name: "My Assistant",
-        template_id: "personal_deep_research",
+    const pending = createManagedAgent({
+      name: "My Assistant",
+      template_id: "personal_deep_research",
+    })
+      .then((agent) => {
+        setAgents((prev) => (prev.length > 0 ? prev : [agent]));
+        return agent.id;
+      })
+      .catch(() => null)
+      .finally(() => {
+        creatingRef.current = null;
+        setCreatingAgent(false);
       });
-      setAgents((prev) => [...prev, agent]);
-      return agent.id;
-    } catch {
-      return null;
-    } finally {
-      setCreatingAgent(false);
-    }
+    creatingRef.current = pending;
+    return pending;
   }, [firstAgent]);
 
-  // Auto-create agent when switching to messaging tab
+  // Auto-create the agent only when switching to messaging, the list is loaded and empty.
   useEffect(() => {
-    if (activeTab === 'messaging' && !firstAgent && !creatingAgent) {
+    if (activeTab === 'messaging' && agentsLoaded && !firstAgent) {
       ensureAgent();
     }
-  }, [activeTab, firstAgent, creatingAgent, ensureAgent]);
+  }, [activeTab, agentsLoaded, firstAgent, ensureAgent]);
 
   const tabs = [
     { id: 'sources' as const, label: 'Data Sources', icon: Database },

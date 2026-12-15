@@ -50,6 +50,10 @@ class TTSBackend(ABC):
     def available_voices(self) -> List[str]:
         """Return list of available voice IDs."""
 
+    def available_voice_names(self) -> Dict[str, str]:
+        """Return a voice ID → display name map. Empty when there are no names."""
+        return {}
+
     @abstractmethod
     def health(self) -> bool:
         """Check if the backend is ready."""

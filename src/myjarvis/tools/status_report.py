@@ -38,9 +38,13 @@ def format_mail(summary: Dict[str, Any]) -> str:
         return "Mail: geen IMAP/Gmail-accounts geconfigureerd."
 
     total = sum(int(account.get("unread", 0)) for account in accounts)
+    shown_accounts = [
+        a for a in accounts
+        if a.get("error") or int(a.get("unread", 0)) > 0
+    ]
     lines = [f"Mail — {total} ongelezen over {len(accounts)} accounts:"]
     for account in sorted(
-        accounts, key=lambda a: (-int(a.get("unread", 0)), a["account"])
+        shown_accounts, key=lambda a: (-int(a.get("unread", 0)), a["account"])
     ):
         label = account.get("email") or account["account"]
         if account.get("error"):
@@ -56,6 +60,10 @@ def format_mail(summary: Dict[str, Any]) -> str:
         if detail:
             line += f" ({detail})"
         lines.append(line)
+
+    # The per-mail type (category) and UID are stored in the local catalogue
+    # (mail_items); Jarvis reads them there to act on a mail. They are not
+    # shown in this user-facing overview.
 
     pending = [
         item

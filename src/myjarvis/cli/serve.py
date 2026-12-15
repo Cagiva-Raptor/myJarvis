@@ -321,6 +321,23 @@ def serve(
     except Exception as exc:
         logger.warning("Managed-agent MCP tools failed to load: %s", exc)
 
+    # Home Assistant is configured via credentials, not config.mcp.servers, so
+    # it is discovered separately and kept available to the main agent.
+    # Exposed as a single meta-tool to stay under the Copilot 128-tool limit.
+    ha_mcp_tools: list = []
+    ha_mcp_clients: list = []
+    try:
+        from myjarvis.mcp.loader import load_home_assistant_meta_tool
+
+        meta, _ha_tools, ha_mcp_clients = load_home_assistant_meta_tool()
+        if meta is not None:
+            ha_mcp_tools = [meta]
+            console.print(
+                f"  Home Assistant MCP: [cyan]{len(_ha_tools)} tools -> 1 meta-tool[/cyan]"
+            )
+    except Exception as exc:
+        logger.warning("Home Assistant MCP tools failed to load: %s", exc)
+
     if agent_key:
         try:
             import myjarvis.agents  # noqa: F401
@@ -366,6 +383,11 @@ def serve(
                             for tool in managed_mcp_tools
                             if tool.spec.name in allowed
                         ]
+                    # Home Assistant MCP tools are always available, regardless
+                    # of the --tools/allowed list.
+                    for t in ha_mcp_tools:
+                        if t.spec.name not in {x.spec.name for x in mcp_tools}:
+                            mcp_tools.append(t)
                     if mcp_tools:
                         existing = {t.spec.name for t in tools}
                         for t in mcp_tools:
@@ -425,8 +447,9 @@ def serve(
                 )
                 # Pin MCP transports to the agent's lifetime so HTTP
                 # connections don't close mid-request (#461).
-                if mcp_clients:
-                    agent._mcp_clients = mcp_clients
+                _all_mcp_clients = list(mcp_clients) + list(ha_mcp_clients)
+                if _all_mcp_clients:
+                    agent._mcp_clients = _all_mcp_clients
         except Exception as exc:
             import traceback
 
@@ -488,13 +511,17 @@ def serve(
 
                         # Reuse the process-owned MCP pool so channels do not
                         # open a second transport to every configured server.
-                        _ch_mcp_tools = managed_mcp_tools
+                        _ch_mcp_tools = list(managed_mcp_tools)
                         if _tools_configured:
                             _ch_mcp_tools = [
                                 tool
                                 for tool in managed_mcp_tools
                                 if tool.spec.name in _allowed
                             ]
+                        # Home Assistant MCP tools always available.
+                        for _ht in ha_mcp_tools:
+                            if _ht.spec.name not in {t.spec.name for t in _ch_mcp_tools}:
+                                _ch_mcp_tools.append(_ht)
                         if _ch_mcp_tools:
                             _existing = {t.spec.name for t in _channel_tools}
                             for t in _ch_mcp_tools:
@@ -512,8 +539,8 @@ def serve(
             model=model_name,
             agent_name=channel_agent,
             tools=_channel_tools,
-            mcp_tools=managed_mcp_tools,
-            _mcp_clients=mcp_clients,
+            mcp_tools=managed_mcp_tools + ha_mcp_tools,
+            _mcp_clients=list(mcp_clients) + list(ha_mcp_clients),
             capability_policy=sec.capability_policy,
             audit_logger=sec.audit_logger,
             rate_limiter=sec.rate_limiter,

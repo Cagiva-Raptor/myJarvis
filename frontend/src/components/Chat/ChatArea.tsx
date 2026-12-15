@@ -1,14 +1,14 @@
-import { useRef, useEffect, useState, useCallback } from 'react';
+import { useRef, useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router';
 import { MessageBubble } from './MessageBubble';
-import { InputArea } from './InputArea';
+import { deriveScene3D, Scene3DCanvas } from './Scene3DViewer';
 import { JarvisProcessingPanel } from './JarvisProcessingPanel';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
+import { startReplySpeech, type ReplySpeech } from '../../lib/tts-stream';
 import { stripThinkTags } from '../../lib/message-text';
 import { Sparkles, Database, MessageSquare, X } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
-import { JarvisRing } from '../JarvisRing';
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -20,6 +20,99 @@ function getGreeting(): string {
 export function ChatArea() {
   const activeId = useAppStore((s) => s.activeId);
   const messages = useAppStore((s) => s.messages);
+  const conversations = useAppStore((s) => s.conversations);
+  const selectConversation = useAppStore((s) => s.selectConversation);
+  const createConversation = useAppStore((s) => s.createConversation);
+  const selectedModel = useAppStore((s) => s.selectedModel);
+  const scene3d = useAppStore((s) => s.scene3d);
+  const scene3dOpen = useAppStore((s) => s.scene3dOpen);
+  // A finished tool call must still open the viewer: not only while the reply
+  // streams. The derived model also applies edit_3d patches in order.
+  const derivedScene = useMemo(() => deriveScene3D(messages), [messages]);
+  const appliedSceneKey = useRef<string | null>(null);
+  // A 3D model belongs to its conversation. Do not leave the previous model
+  // on screen after a switch.
+  useEffect(() => {
+    appliedSceneKey.current = null;
+    useAppStore.getState().setScene3d(null);
+  }, [activeId]);
+  useEffect(() => {
+    if (!derivedScene || derivedScene.key === appliedSceneKey.current) return;
+    appliedSceneKey.current = derivedScene.key;
+    if (derivedScene.open && derivedScene.scene) {
+      useAppStore.getState().setScene3d(derivedScene.scene);
+    } else if (!derivedScene.open) {
+      useAppStore.getState().setScene3dOpen(false);
+    }
+  }, [derivedScene]);
+  const [summary, setSummary] = useState<string | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
+
+  const summarizeChat = useCallback(async () => {
+    if (!messages.length || summarizing) return;
+    setSummarizing(true);
+    setSummary(null);
+    try {
+      const { apiFetch } = await import('../../lib/api');
+      const res = await apiFetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: selectedModel,
+          stream: false,
+          messages: [
+            { role: 'system', content: 'Summarize the conversation above in 3-5 concise bullet points. Focus on decisions, open questions and next steps. Reply in the same language as the conversation.' },
+            ...messages.map((m) => ({ role: m.role, content: m.content })),
+            { role: 'user', content: 'Please summarize.' },
+          ],
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const text = data?.choices?.[0]?.message?.content || '';
+      setSummary(text || 'No summary available.');
+    } catch (e) {
+      setSummary(`Summary failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSummarizing(false);
+    }
+  }, [messages, selectedModel, summarizing]);
+  const [findingReminders, setFindingReminders] = useState(false);
+
+  // Ask the model which follow-up actions this conversation contains, and save
+  // them as reminders. Nothing is sent until the user asks for it.
+  const findReminders = useCallback(async () => {
+    if (!messages.length || findingReminders) return;
+    setFindingReminders(true);
+    try {
+      const [{ apiFetch }, { toast }] = await Promise.all([
+        import('../../lib/api'),
+        import('sonner'),
+      ]);
+      const res = await apiFetch('/v1/reminders/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: activeId ?? '',
+          messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const count = Number(data?.created ?? 0);
+      toast.success(
+        count > 0
+          ? `${count} reminder${count === 1 ? '' : 's'} saved — see Dashboard.`
+          : 'No reminders found in this conversation.',
+      );
+    } catch (e) {
+      const { toast } = await import('sonner');
+      toast.error(`Reminder scan failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setFindingReminders(false);
+    }
+  }, [messages, activeId, findingReminders]);
+
   const streamState = useAppStore((s) => s.streamState);
   const navigate = useNavigate();
   const listRef = useRef<HTMLDivElement>(null);
@@ -62,7 +155,9 @@ export function ChatArea() {
     streamingConversationRef.current = isCurrentChatStreaming ? activeId : null;
 
     if (!justFinished) return;
-    if (!voiceOutputEnabled || !(voiceAutoplay || lastInputWasVoice)) return;
+    // Speak only an answer to a spoken question. A typed question stays silent,
+    // the same as in the iOS app.
+    if (!voiceOutputEnabled || !voiceAutoplay || !lastInputWasVoice) return;
 
     if (!last || last.role !== 'assistant' || activeId === null) return;
 
@@ -75,9 +170,9 @@ export function ChatArea() {
       const currentTts = useTtsStore.getState();
       const currentLast = app.messages[app.messages.length - 1];
       if (app.activeId !== completedConversationId || app.streamState.isStreaming) return;
-      // A spoken question is always answered aloud, matching the iOS app.
+      // A spoken question is answered aloud, matching the iOS app.
       if (!app.settings.voiceOutputEnabled) return;
-      if (!app.settings.voiceAutoplay && !app.lastInputWasVoice) return;
+      if (!app.settings.voiceAutoplay || !app.lastInputWasVoice) return;
       if (currentLast?.id !== completedMessageId || currentTts.available !== true) return;
       if (currentTts.autoSpokenId === completedMessageId) return;
 
@@ -92,6 +187,47 @@ export function ChatArea() {
       });
     });
   }, [activeId, messages, streamState.isStreaming, isCurrentChatStreaming, voiceOutputEnabled, voiceAutoplay, lastInputWasVoice]);
+
+  // Incremental speech: while a reply streams, speak it sentence by sentence so
+  // the answer is heard before it is complete. The speaker is created lazily
+  // (only once audio is really available) and ended on the falling edge of the
+  // stream. `end()` fences the message as auto-spoken, so the finished-reply
+  // autoplay above cannot start a second voice on top of this one.
+  const replySpeech = useRef<ReplySpeech | null>(null);
+  useEffect(() => {
+    if (!isCurrentChatStreaming) {
+      if (replySpeech.current) {
+        replySpeech.current.end();
+        replySpeech.current = null;
+      }
+      return;
+    }
+
+    const app = useAppStore.getState();
+    if (!app.settings.voiceOutputEnabled) return;
+    if (!app.settings.voiceAutoplay || !app.lastInputWasVoice) return;
+
+    const text = stripThinkTags(streamState.content);
+    if (text.length < 40) return;
+
+    if (!replySpeech.current) {
+      const tts = useTtsStore.getState();
+      if (tts.available === false) return;
+      if (tts.available !== true) {
+        void tts.ensureHealth();
+        return;
+      }
+      const last = app.messages[app.messages.length - 1];
+      if (!last || last.role !== 'assistant') return;
+      const language = app.lastReplyLanguage;
+      replySpeech.current = startReplySpeech({
+        messageId: last.id,
+        voiceId: language ? app.settings.voiceIds?.[language] : undefined,
+        language: language ?? undefined,
+      });
+    }
+    replySpeech.current.push(text);
+  }, [streamState.content, isCurrentChatStreaming, voiceOutputEnabled, voiceAutoplay, lastInputWasVoice, activeId]);
   const currentStreamContent = isCurrentChatStreaming ? streamState.content : '';
 
   // Check if any data sources are connected
@@ -189,22 +325,67 @@ export function ChatArea() {
           </button>
         </div>
       )}
+      {messages.length > 0 && (
+        <div className="flex items-center justify-end gap-2 px-4 py-1 shrink-0">
+          <button
+            onClick={summarizeChat}
+            disabled={summarizing}
+            className="text-xs px-2 py-1 rounded cursor-pointer"
+            style={{
+              color: 'var(--color-text-tertiary)',
+              background: 'transparent',
+              border: '1px solid var(--color-border)',
+              fontFamily: 'var(--font-hud)',
+              fontSize: 10,
+              opacity: summarizing ? 0.5 : 1,
+            }}
+          >
+            {summarizing ? 'Summarizing…' : 'Summarize chat'}
+          </button>
+          <button
+            onClick={() => void findReminders()}
+            disabled={findingReminders}
+            className="text-xs px-2 py-1 rounded cursor-pointer ml-2"
+            style={{
+              color: 'var(--color-text-tertiary)',
+              background: 'transparent',
+              border: '1px solid var(--color-border)',
+              fontFamily: 'var(--font-hud)',
+              fontSize: 10,
+              opacity: findingReminders ? 0.5 : 1,
+            }}
+          >
+            {findingReminders ? 'Scanning…' : 'Find reminders'}
+          </button>
+        </div>
+      )}
+      {summary && (
+        <div
+          className="mx-4 mb-2 p-3 rounded text-sm shrink-0"
+          style={{
+            background: 'color-mix(in srgb, var(--color-accent) 6%, transparent)',
+            border: '1px solid var(--color-border)',
+            color: 'var(--color-text-secondary)',
+            whiteSpace: 'pre-wrap',
+            fontSize: 12,
+          }}
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span style={{ fontFamily: 'var(--font-hud)', fontSize: 10, color: 'var(--color-accent)' }}>SUMMARY</span>
+            <button onClick={() => setSummary(null)} className="text-xs cursor-pointer" style={{ color: 'var(--color-text-tertiary)', background: 'transparent', border: 'none' }}>×</button>
+          </div>
+          {summary}
+        </div>
+      )}
       <div
         ref={listRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto"
+        className="relative flex-1 overflow-y-auto"
       >
         {isEmpty ? (
           <div className="flex flex-col items-center justify-center h-full px-4">
-            <div style={{ filter: 'drop-shadow(0 0 26px var(--color-accent-glow))' }}>
-              <JarvisRing
-                state={isCurrentChatStreaming ? 'speaking' : 'idle'}
-                size={190}
-                label=""
-                showStatus={false}
-              />
-            </div>
             <div
+              data-hud-anchor="empty-chat"
               className="mt-5"
               style={{
                 fontFamily: 'var(--font-hud)',
@@ -226,6 +407,69 @@ export function ChatArea() {
             >
               {getGreeting()}. Ask anything — your AI runs locally.
             </p>
+
+            {/* Resume last conversation (handoff across devices) */}
+            {conversations.length > 0 && (
+              <div className="flex flex-col items-center gap-2 mb-6 w-full max-w-sm">
+                <button
+                  onClick={() => {
+                    const latest = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+                    if (latest) selectConversation(latest.id);
+                  }}
+                  className="flex items-center gap-3 w-full px-4 py-3 rounded-lg text-sm cursor-pointer transition-colors"
+                  style={{
+                    background: 'color-mix(in srgb, var(--color-accent) 10%, transparent)',
+                    border: '1px solid color-mix(in srgb, var(--color-accent) 45%, transparent)',
+                    borderRadius: 2,
+                    color: 'var(--color-text)',
+                    fontFamily: 'var(--font-hud)',
+                    fontSize: 11,
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--color-accent)')}
+                  onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'color-mix(in srgb, var(--color-accent) 45%, transparent)')}
+                >
+                  <MessageSquare size={14} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
+                  <span className="flex-1 text-left truncate">
+                    Continue: {[...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.title || 'last chat'}
+                  </span>
+                  <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>→</span>
+                </button>
+                <button
+                  onClick={() => createConversation()}
+                  className="text-xs cursor-pointer"
+                  style={{ color: 'var(--color-text-tertiary)', background: 'transparent', border: 'none', fontFamily: 'var(--font-hud)' }}
+                >
+                  or start a new chat
+                </button>
+              </div>
+            )}
+
+            {/* Quick actions (morning briefing, etc.) */}
+            <div className="flex flex-wrap gap-2 justify-center max-w-md mb-4">
+              {[
+                { label: 'Morning briefing', prompt: 'Give me my morning briefing: unread mail summary, Proxmox health, and today\'s agenda.' },
+                { label: 'Check mail', prompt: 'Check my mail and summarize what needs a reply.' },
+                { label: 'Check Proxmox', prompt: 'Check Proxmox status and report any offline nodes.' },
+              ].map((a) => (
+                <button
+                  key={a.label}
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('myjarvis-quick-send', { detail: a.prompt }));
+                  }}
+                  className="px-3 py-1.5 rounded text-xs cursor-pointer"
+                  style={{
+                    background: 'color-mix(in srgb, var(--color-accent) 6%, transparent)',
+                    border: '1px solid color-mix(in srgb, var(--color-accent) 25%, transparent)',
+                    borderRadius: 2,
+                    color: 'var(--color-text-secondary)',
+                    fontFamily: 'var(--font-hud)',
+                    fontSize: 10,
+                  }}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
 
             {/* Quick action hints */}
             <div className="flex gap-3">
@@ -293,7 +537,11 @@ export function ChatArea() {
           </div>
         )}
       </div>
-      <InputArea />
+      {scene3dOpen && scene3d && (
+        <div className="fixed inset-0 z-0">
+          <Scene3DCanvas source={scene3d.source} />
+        </div>
+      )}
     </div>
   );
 }

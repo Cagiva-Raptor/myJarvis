@@ -48,14 +48,11 @@ from myjarvis.tools.approval_store import (
 # Shared store (lazily initialised, one per process)
 # ---------------------------------------------------------------------------
 
-_store: Optional[ApprovalStore] = None
-
-
 def get_store() -> ApprovalStore:
-    global _store
-    if _store is None:
-        _store = ApprovalStore()
-    return _store
+    """Return the shared store, so the UI sees the same pending actions."""
+    from myjarvis.tools.approval_store import get_store as shared_store
+
+    return shared_store()
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +432,8 @@ class ExecutePendingActionsTool(BaseTool):
                 return _exec_calendar_decline(payload)
             if atype == "calendar_accept":
                 return _exec_calendar_accept(payload)
+            if atype == "create_tool":
+                return _exec_create_tool(payload)
             return False, f"No executor registered for action_type '{atype}'"
         except Exception as exc:
             return False, str(exc)
@@ -536,6 +535,17 @@ def _exec_calendar_accept(payload: Dict[str, Any]) -> Tuple[bool, str]:
         conn = GCalendarConnector()
         conn.accept_event(event_id, calendar_id=calendar_id)
         return True, f"Accepted calendar event {event_id}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _exec_create_tool(payload: Dict[str, Any]) -> Tuple[bool, str]:
+    """Create a skill/tool from an approved create_tool payload."""
+    try:
+        from myjarvis.tools.tool_creation import create_tool_from_payload
+
+        path = create_tool_from_payload(payload)
+        return True, f"Created tool at {path}"
     except Exception as exc:
         return False, str(exc)
 

@@ -82,6 +82,22 @@ TOOL_CREDENTIALS: dict[str, list[str]] = {
         "MINIMAX_API_KEY",
         "ATLASCLOUD_API_KEY",
     ],
+    # GitHub Copilot endpoint (OpenAI-compatible). The ``uzu`` engine reads
+    # these from the environment, so saving them here makes the Copilot
+    # models available without a restart. Not a tool: declared so the
+    # Settings UI can persist the token through the credential endpoints.
+    "copilot": [
+        "UZU_API_KEY",
+        "UZU_HOST",
+    ],
+    # Home Assistant MCP server (Streamable HTTP at /api/mcp). Stored here
+    # so the Settings UI can persist the URL and long-lived access token
+    # without a restart and without leaking them into git.
+    "home_assistant": [
+        "HOME_ASSISTANT_URL",
+        "HOME_ASSISTANT_TOKEN",
+        "HOME_ASSISTANT_VERIFY_SSL",
+    ],
 }
 
 
@@ -115,6 +131,10 @@ OPTIONAL_TOOL_CREDENTIALS: dict[str, frozenset[str]] = {
             "ATLASCLOUD_API_KEY",
         }
     ),
+    # Other local engines keep working without a Copilot token.
+    "copilot": frozenset({"UZU_API_KEY", "UZU_HOST"}),
+    # Home Assistant is an optional integration; Jarvis works without it.
+    "home_assistant": frozenset({"HOME_ASSISTANT_URL", "HOME_ASSISTANT_TOKEN", "HOME_ASSISTANT_VERIFY_SSL"}),
 }
 
 

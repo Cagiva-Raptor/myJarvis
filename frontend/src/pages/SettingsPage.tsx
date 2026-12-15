@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { Children, useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router';
 import {
   Palette,
@@ -20,8 +20,10 @@ import {
   RefreshCw,
   Play,
   Hand,
+  ChevronDown,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
+import { UsersSettings } from '../components/UsersSettings';
 import {
   INPUT_KEY,
   OUTPUT_KEY,
@@ -36,6 +38,7 @@ import {
   getBase,
   fetchSpeechHealth,
   fetchTtsHealth,
+  fetchTtsEngines,
   synthesizeSpeech,
   getMemoryStats,
   getInferenceSource,
@@ -45,6 +48,10 @@ import {
   reloadCopilot,
   fetchHomeAssistantStatus,
   reloadHomeAssistant,
+  fetchHAEntities,
+  getHaSelection,
+  setHaSelection,
+  type HAEntity,
   saveCloudKey,
   deleteCloudKey,
   fetchToolCredentialStatus,
@@ -54,6 +61,7 @@ import {
   type InferenceSource,
   type MemoryStats,
   type TtsHealth,
+  type TtsEngine,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 import { HandControlDemo } from '../components/HandControlDemo';
@@ -66,6 +74,15 @@ const CLOUD_KEY_STATUS_CHANGED = 'myjarvis-cloud-key-status-changed';
 // Fallback when the server cannot list its voices: Supertonic 3's built-ins.
 const DEFAULT_TTS_VOICES = ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'];
 
+const VOICE_ENGINE_LABELS: Array<{ id: string; label: string }> = [
+  { id: 'libra', label: 'Libra TTS' },
+  { id: 'pocket_tts', label: 'Pocket TTS (Dutch, daan)' },
+  { id: 'local', label: 'Local (Supertonic)' },
+  { id: 'openai_tts', label: 'OpenAI TTS' },
+  { id: 'piper', label: 'Piper (local, Flemish)' },
+  { id: 'cartesia', label: 'Cartesia' },
+];
+
 function ttsVoiceLabel(id: string): string {
   const match = /^([MF])(\d)$/.exec(id);
   if (!match) return id;
@@ -75,7 +92,7 @@ function ttsVoiceLabel(id: string): string {
 function OllamaModelList() {
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([]);
   useEffect(() => {
-    fetch('http://localhost:11434/api/tags')
+    fetch('/v1/ollama/tags')
       .then(r => r.json())
       .then(data => setModels((data.models || []).map((m: any) => ({ name: m.name, size: m.size }))))
       .catch(() => setModels([]));
@@ -325,6 +342,83 @@ function HomeAssistantConnect() {
   );
 }
 
+function HaDomainSelection({ domain }: { domain: 'camera' | 'light' | 'media_player' | 'switch' | 'climate' | 'cover' | 'fan' | 'lock' }) {
+  const [all, setAll] = useState<HAEntity[]>([]);
+  const [selected, setSelected] = useState<string[] | null>(null); // null = all
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const supportedIds = all.filter(e => e.supported !== false).map(e => e.entity_id);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const list = await fetchHAEntities(domain);
+      setAll(list);
+      const sel = await getHaSelection(domain);
+      setSelected(sel);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to load entities');
+    } finally {
+      setLoading(false);
+    }
+  }, [domain]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const toggle = async (eid: string) => {
+    const base = selected === null ? [...supportedIds] : [...(selected || [])];
+    const next = base.includes(eid) ? base.filter(x => x !== eid) : [...base, eid];
+    const filtered = next.filter(id => supportedIds.includes(id));
+    const isAll = filtered.length === supportedIds.length && supportedIds.every(id => filtered.includes(id));
+    const toSave = isAll ? null : filtered;
+    setSelected(toSave);
+    try {
+      await setHaSelection(domain, toSave);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save selection');
+    }
+  };
+
+  const toggleShowAll = async (showAll: boolean) => {
+    const toSave = showAll ? null : [...supportedIds];
+    setSelected(toSave);
+    try {
+      await setHaSelection(domain, toSave);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save selection');
+    }
+  };
+
+  if (loading) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Loading…</span>;
+  if (error) return <span className="text-xs" style={{ color: 'var(--color-error)' }}>{error}</span>;
+  if (all.length === 0) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No HA entities found</span>;
+
+  const showAll = selected === null;
+
+  return (
+    <div className="flex flex-col gap-1 max-h-40 overflow-auto">
+      <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--color-text)' }}>
+        <input type="checkbox" checked={showAll} onChange={(e) => void toggleShowAll(e.target.checked)} />
+        <span>Show all</span>
+        <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>({supportedIds.length} selectable)</span>
+      </label>
+      {!showAll && all.map(c => {
+        const supported = c.supported !== false;
+        const checked = (selected || []).includes(c.entity_id);
+        return (
+          <label key={c.entity_id} className="flex items-center gap-2 text-xs" style={{ color: supported ? 'var(--color-text)' : 'var(--color-text-tertiary)', cursor: supported ? 'pointer' : 'not-allowed', opacity: supported ? 1 : 0.5 }}>
+            <input type="checkbox" checked={supported && checked} disabled={!supported} onChange={() => void toggle(c.entity_id)} />
+            <span className="truncate">{c.name}</span>
+            <span style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }}>{c.state}{!supported ? ' (no snapshot)' : ''}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 function ApiKeyInput({
   keyName,
   placeholder,
@@ -452,27 +546,97 @@ function CloudProviderStatus({ label, keyName }: { label: string; keyName: strin
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+const slugify = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+/**
+ * A settings block. A block with more than three rows starts closed, so the
+ * page stays short. Open it with the header button, or go straight to it with
+ * a hash link such as /settings#hand-control.
+ */
+function Section({
+  title,
+  children,
+  id,
+  collapsible: collapsibleProp,
+}: {
+  title: string;
+  children: React.ReactNode;
+  id?: string;
+  collapsible?: boolean;
+}) {
+  const rows = Children.toArray(children).filter(Boolean);
+  const collapsible = collapsibleProp ?? rows.length > 3;
+  const anchor = id ?? slugify(title);
+  const hashTarget = () => window.location.hash.replace(/^#/, '');
+  const [open, setOpen] = useState(() => !collapsible || hashTarget() === anchor);
+  const ref = useRef<HTMLDivElement>(null);
+
+  // A direct link to this block opens it and scrolls to it.
+  useEffect(() => {
+    if (!collapsible) return;
+    const onHash = () => {
+      if (hashTarget() !== anchor) return;
+      setOpen(true);
+      window.requestAnimationFrame(() =>
+        ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      );
+    };
+    onHash();
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchor, collapsible]);
+
   return (
     <div
+      ref={ref}
+      id={anchor}
       className="rounded-xl p-5"
       style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
     >
-      <h3 className="text-sm font-semibold mb-4" style={{ color: 'var(--color-text)' }}>
-        {title}
-      </h3>
-      {children}
+      {collapsible ? (
+        <button
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-controls={`${anchor}-body`}
+          className="flex items-center justify-between gap-3 w-full text-left cursor-pointer"
+          style={{ marginBottom: open ? 16 : 0 }}
+        >
+          <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+            {title}
+          </h3>
+          <ChevronDown
+            size={16}
+            style={{
+              color: 'var(--color-text-tertiary)',
+              transform: open ? 'rotate(180deg)' : 'none',
+              transition: 'transform 160ms ease',
+            }}
+          />
+        </button>
+      ) : (
+        <h3 className="text-sm font-semibold mb-4" style={{ color: 'var(--color-text)' }}>
+          {title}
+        </h3>
+      )}
+      <div id={`${anchor}-body`} hidden={collapsible && !open}>
+        {children}
+      </div>
     </div>
   );
 }
 
-function SettingRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+function SettingRow({ label, description, descriptionColor, children }: { label: string; description?: React.ReactNode; descriptionColor?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+    <div className="setting-row flex items-center justify-between py-3">
       <div className="min-w-0">
         <div className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
         {description && (
-          <div className="text-xs mt-0.5 break-words" style={{ color: 'var(--color-text-tertiary)' }}>{description}</div>
+          <div className="text-xs mt-0.5 break-words" style={{ color: descriptionColor ?? 'var(--color-text-tertiary)' }}>{description}</div>
         )}
       </div>
       <div>{children}</div>
@@ -575,7 +739,9 @@ export function SettingsPage() {
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [speechBackendAvailable, setSpeechBackendAvailable] = useState<boolean | null>(null);
   const [ttsBackend, setTtsBackend] = useState<TtsHealth | null>(null);
+  const [voiceEngines, setVoiceEngines] = useState<TtsEngine[]>([]);
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<{ code: string; message: string } | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const [audioInputs, setAudioInputs] = useState<AudioDevice[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<AudioDevice[]>([]);
@@ -610,15 +776,17 @@ export function SettingsPage() {
     }
   }, [outputDevice]);
 
-  const playVoicePreview = useCallback(async (voiceId: string | undefined, languageCode: string) => {
+  const playVoicePreview = useCallback(async (voiceId: string | undefined, languageCode: string, engine?: string) => {
     const sample =
       languageCode === 'nl' ? 'Hallo, dit is een voorbeeld van deze stem.'
       : languageCode === 'es' ? 'Hola, este es un ejemplo de esta voz.'
       : 'Hello, this is a preview of this voice.';
     const key = voiceId || 'default';
     setPreviewingVoice(key);
+    setPreviewError(null);
     try {
-      const blob = await synthesizeSpeech(sample, { voiceId: voiceId || undefined, language: languageCode });
+      // allowFallback: false -- a preview must fail loudly, never play another voice.
+      const blob = await synthesizeSpeech(sample, { voiceId: voiceId || undefined, language: languageCode, engine: engine || undefined, allowFallback: false });
       if (previewAudioRef.current) { previewAudioRef.current.pause(); }
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
@@ -626,8 +794,12 @@ export function SettingsPage() {
       audio.onended = () => { URL.revokeObjectURL(url); setPreviewingVoice(null); };
       audio.onerror = () => { URL.revokeObjectURL(url); setPreviewingVoice(null); };
       await audio.play();
-    } catch {
+    } catch (err) {
       setPreviewingVoice(null);
+      setPreviewError({
+        code: languageCode,
+        message: err instanceof Error ? err.message : 'Voice preview failed',
+      });
     }
   }, []);
   const [saved, setSaved] = useState(false);
@@ -736,6 +908,7 @@ export function SettingsPage() {
     fetchTtsHealth()
       .then((h) => setTtsBackend(h))
       .catch(() => setTtsBackend({ available: false }));
+    fetchTtsEngines().then(setVoiceEngines);
   }, []);
 
   const showSaved = () => {
@@ -881,6 +1054,89 @@ export function SettingsPage() {
               </div>
             </SettingRow>
             <SettingRow
+              label="Menu over the page"
+              description="The left menu opens over the page instead of pushing the page to the right. Click next to the menu to close it."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ sidebarOverlay: !settings.sidebarOverlay });
+                  showSaved();
+                }}
+                aria-pressed={settings.sidebarOverlay}
+                aria-label="Menu over the page"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.sidebarOverlay
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.sidebarOverlay
+                      ? 'translateX(20px)'
+                      : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Close the menu after a click"
+              description="When the left menu is open, opening a chat or another view (Inbox, Cameras, ...) closes it again. Off keeps the menu open."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ sidebarCloseOnSelect: !settings.sidebarCloseOnSelect });
+                  showSaved();
+                }}
+                aria-pressed={settings.sidebarCloseOnSelect}
+                aria-label="Close the menu after a click"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.sidebarCloseOnSelect
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.sidebarCloseOnSelect
+                      ? 'translateX(20px)'
+                      : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Mails per page"
+              description="How many mails the Mail view shows per page."
+            >
+              <select
+                value={settings.mailPageSize}
+                onChange={(event) => {
+                  updateSettings({ mailPageSize: Number(event.target.value) });
+                  showSaved();
+                }}
+                aria-label="Mails per page"
+                className="px-2 py-1.5 rounded-lg text-sm cursor-pointer"
+                style={{
+                  background: 'var(--color-bg-tertiary)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text-secondary)',
+                }}
+              >
+                {[25, 50, 100, 200, 500].map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+            </SettingRow>
+            <SettingRow
               label="Background scan beam"
               description="The light band that scrolls down the backdrop. Turn it off to save GPU work."
             >
@@ -906,6 +1162,39 @@ export function SettingsPage() {
                   }}
                 />
               </button>
+            </SettingRow>
+          </Section>
+
+          {/* HUD orb */}
+          <Section title="HUD orb">
+            <SettingRow
+              label="Anchor corner"
+              description="The corner the orb keeps its distance from. Change the corner and the orb stays on the same spot."
+            >
+              <select
+                value={settings.hudRingAnchor ?? 'top-right'}
+                onChange={(e) => {
+                  updateSettings({
+                    hudRingAnchor: e.target.value as
+                      | 'top-left'
+                      | 'top-right'
+                      | 'bottom-left'
+                      | 'bottom-right',
+                  });
+                  showSaved();
+                }}
+                className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
+                style={{
+                  background: 'var(--color-bg-tertiary)',
+                  color: 'var(--color-text)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                <option value="top-right">Top right (default)</option>
+                <option value="top-left">Top left</option>
+                <option value="bottom-right">Bottom right</option>
+                <option value="bottom-left">Bottom left</option>
+              </select>
             </SettingRow>
           </Section>
 
@@ -1087,6 +1376,207 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
+          {/* Face recognition */}
+          <Section title="Face recognition">
+            <SettingRow
+              label="Show the face mesh overlay"
+              description="Uses the webcam to detect a face and check who it is. Camera frames stay on this Mac."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ faceOverlay: !(settings.faceOverlay ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.faceOverlay ?? false}
+                aria-label="Show the face mesh overlay"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.faceOverlay ?? false)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.faceOverlay ?? false) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Show the camera preview"
+              description="The small preview in the bottom-right corner, in the same spot as the hand preview."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ facePreviewOpen: !(settings.facePreviewOpen ?? true) });
+                  showSaved();
+                }}
+                aria-pressed={settings.facePreviewOpen ?? true}
+                aria-label="Show the camera preview"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.facePreviewOpen ?? true)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.facePreviewOpen ?? true) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Preview in its own window"
+              description="Move the preview to a second screen. Jarvis remembers the spot and the setting."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ facePreviewDetached: !(settings.facePreviewDetached ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.facePreviewDetached ?? false}
+                aria-label="Preview in its own window"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.facePreviewDetached ?? false)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.facePreviewDetached ?? false) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Show the face mesh on the main screen"
+              description="Draws the 478-point mesh over the whole Jarvis screen, like the hand pipes."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ faceMeshOnScreen: !(settings.faceMeshOnScreen ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.faceMeshOnScreen ?? false}
+                aria-label="Show the face mesh on the main screen"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.faceMeshOnScreen ?? false)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.faceMeshOnScreen ?? false) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Automatic face check"
+              description="Checks every 3 seconds who is in front of the camera while a person is in view."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ faceAutoIdentify: !(settings.faceAutoIdentify ?? true) });
+                  showSaved();
+                }}
+                aria-pressed={settings.faceAutoIdentify ?? true}
+                aria-label="Automatic face check"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.faceAutoIdentify ?? true)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.faceAutoIdentify ?? true) ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Match threshold"
+              description="A higher value is stricter. 0.55 is the default for this model."
+            >
+              <div className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min={0.3}
+                  max={0.85}
+                  step={0.01}
+                  value={settings.faceThreshold ?? 0.55}
+                  aria-label="Face match threshold"
+                  onChange={(e) => {
+                    updateSettings({ faceThreshold: Number(e.target.value) });
+                    showSaved();
+                  }}
+                  className="cursor-pointer"
+                  style={{ width: 120, accentColor: 'var(--color-accent)' }}
+                />
+                <span className="text-sm tabular-nums" style={{ color: 'var(--color-text-secondary)' }}>
+                  {(settings.faceThreshold ?? 0.55).toFixed(2)}
+                </span>
+              </div>
+            </SettingRow>
+          </Section>
+
+          {/* Users and roles */}
+          <Section title="Users and roles" collapsible>
+            <UsersSettings />
+          </Section>
+
+          {/* Browser */}
+          <Section title="Browser">
+            <SettingRow
+              label="Open web pages inside Jarvis"
+              description="When on, Jarvis shows the page in the in-app Browser view. When off, it opens in a separate browser tab."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ browserOpenInJarvis: !(settings.browserOpenInJarvis ?? true) });
+                  showSaved();
+                }}
+                aria-pressed={settings.browserOpenInJarvis ?? true}
+                aria-label="Open web pages inside Jarvis"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.browserOpenInJarvis ?? true)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.browserOpenInJarvis ?? true)
+                      ? 'translateX(20px)'
+                      : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+          </Section>
+
           {/* Connection */}
           <Section title="Connection">
             <SettingRow label="Server status" description={serverInfo ? `${serverInfo.engine} / ${serverInfo.model}` : 'Not connected'}>
@@ -1251,6 +1741,30 @@ export function SettingsPage() {
               description="Connect to a local Home Assistant instance through its MCP server. URL and token are saved on this machine, never in git."
             >
               <HomeAssistantConnect />
+            </SettingRow>
+            <SettingRow label="HA cameras to show" description="Select which Home Assistant cameras appear on the Cameras page. Unsupported cameras (no snapshot) are disabled.">
+              <HaDomainSelection domain="camera" />
+            </SettingRow>
+            <SettingRow label="HA lights to show" description="Select which Home Assistant lights are shown. All by default.">
+              <HaDomainSelection domain="light" />
+            </SettingRow>
+            <SettingRow label="HA media players to show" description="Select which Home Assistant media players are shown. All by default.">
+              <HaDomainSelection domain="media_player" />
+            </SettingRow>
+            <SettingRow label="HA switches to show" description="Select which Home Assistant switches are shown. All by default.">
+              <HaDomainSelection domain="switch" />
+            </SettingRow>
+            <SettingRow label="HA climate to show" description="Select which Home Assistant climate devices are shown. All by default.">
+              <HaDomainSelection domain="climate" />
+            </SettingRow>
+            <SettingRow label="HA covers to show" description="Select which Home Assistant covers are shown. All by default.">
+              <HaDomainSelection domain="cover" />
+            </SettingRow>
+            <SettingRow label="HA fans to show" description="Select which Home Assistant fans are shown. All by default.">
+              <HaDomainSelection domain="fan" />
+            </SettingRow>
+            <SettingRow label="HA locks to show" description="Select which Home Assistant locks are shown. All by default.">
+              <HaDomainSelection domain="lock" />
             </SettingRow>
             <SettingRow label="Google Drive" description="Show Google Drive as a connectable data source (default off)">
               <button
@@ -1450,7 +1964,7 @@ export function SettingsPage() {
                 />
               </button>
             </SettingRow>
-            <SettingRow label="Speak replies automatically" description="Read every assistant reply aloud as soon as it finishes">
+            <SettingRow label="Speak replies to spoken questions" description="Read a reply aloud only when you asked by voice. Typed questions stay silent.">
               <button
                 onClick={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
                 disabled={!settings.voiceOutputEnabled}
@@ -1485,6 +1999,45 @@ export function SettingsPage() {
                 </span>
               </div>
             </SettingRow>
+            {VOICE_ENGINE_LABELS.map(({ id, label }) => {
+              const info = voiceEngines.find((e) => e.id === id);
+              const enabled = settings.voiceEnginesEnabled?.[id] ?? true;
+              const available = info?.available === true;
+              return (
+                <SettingRow
+                  key={`engine-${id}`}
+                  label={label}
+                  description={voiceEngines.length === 0
+                    ? 'Checking availability...'
+                    : available ? 'Available on this server' : 'Not available right now; the default voice is used'}
+                  descriptionColor={voiceEngines.length === 0 || available ? undefined : '#f59e0b'}
+                >
+                  <button
+                    disabled={!available}
+                    onClick={() => {
+                      if (!available) return;
+                      updateSettings({ voiceEnginesEnabled: { ...settings.voiceEnginesEnabled, [id]: !enabled } });
+                      showSaved();
+                    }}
+                    className="relative w-11 h-6 rounded-full transition-colors"
+                    style={{
+                      background: enabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                      opacity: available ? 1 : 0.4,
+                      cursor: available ? 'pointer' : 'not-allowed',
+                    }}
+                    aria-pressed={enabled}
+                  >
+                    <span
+                      className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                      style={{
+                        transform: enabled ? 'translateX(20px)' : 'translateX(0)',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                      }}
+                    />
+                  </button>
+                </SettingRow>
+              );
+            })}
             <SettingRow
               label="Reply in the language of the question"
               description="Detects Dutch, English or Spanish and instructs the model to answer in that same language"
@@ -1509,8 +2062,41 @@ export function SettingsPage() {
               <SettingRow
                 key={code}
                 label={`${label} voice`}
-                description={`Voice used when a reply in ${native} is read aloud`}
+                description={previewError?.code === code
+                  ? previewError.message
+                  : `Voice used when a reply in ${native} is read aloud`}
+                descriptionColor={previewError?.code === code ? 'var(--color-error)' : undefined}
               >
+                <select
+                  value={settings.voiceEngines?.[code] ?? ''}
+                  onChange={(e) => {
+                    // A voice id from one engine does not exist in another, so reset it.
+                    updateSettings({
+                      voiceEngines: { ...settings.voiceEngines, [code]: e.target.value },
+                      voiceIds: { ...settings.voiceIds, [code]: '' },
+                    });
+                    showSaved();
+                  }}
+                  className="w-36 px-2 py-1.5 mr-2 rounded-lg text-xs outline-none cursor-pointer"
+                  style={{
+                    background: 'var(--color-bg-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text)',
+                  }}
+                  aria-label={`Engine for ${label}`}
+                >
+                  <option value="">Default engine</option>
+                  {VOICE_ENGINE_LABELS.map(({ id, label: engineLabel }) => {
+                    const info = voiceEngines.find((e) => e.id === id);
+                    const enabled = settings.voiceEnginesEnabled?.[id] ?? true;
+                    const usable = enabled && info?.available === true;
+                    return (
+                      <option key={id} value={id} disabled={!usable}>
+                        {engineLabel}{usable ? '' : ' (unavailable)'}
+                      </option>
+                    );
+                  })}
+                </select>
                 <select
                   value={settings.voiceIds?.[code] ?? ''}
                   onChange={(e) => {
@@ -1527,13 +2113,25 @@ export function SettingsPage() {
                   <option value="">
                     Default{ttsBackend?.voice_id ? ` (${ttsBackend.voice_id})` : ''}
                   </option>
-                  {(ttsBackend?.voices?.length ? ttsBackend.voices : DEFAULT_TTS_VOICES).map((id) => (
-                    <option key={id} value={id}>{ttsVoiceLabel(id)}</option>
-                  ))}
+                  {(() => {
+                    const engineId = settings.voiceEngines?.[code];
+                    const engineInfo = engineId
+                      ? voiceEngines.find((e) => e.id === engineId)
+                      : undefined;
+                    const list = engineId
+                      ? engineInfo?.voices ?? []
+                      : ttsBackend?.voices?.length ? ttsBackend.voices : DEFAULT_TTS_VOICES;
+                    // Cartesia and others publish a name per voice; show it
+                    // instead of the raw id.
+                    const names = engineInfo?.voice_names;
+                    return list.map((id) => (
+                      <option key={id} value={id}>{names?.[id] ?? ttsVoiceLabel(id)}</option>
+                    ));
+                  })()}
                 </select>
                 <button
                   type="button"
-                  onClick={() => void playVoicePreview(settings.voiceIds?.[code] || undefined, code)}
+                  onClick={() => void playVoicePreview(settings.voiceIds?.[code] || undefined, code, settings.voiceEngines?.[code] || undefined)}
                   disabled={previewingVoice !== null || !ttsBackend?.available}
                   title="Preview this voice"
                   className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"

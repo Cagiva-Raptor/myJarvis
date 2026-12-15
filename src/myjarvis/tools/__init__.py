@@ -93,6 +93,10 @@ try:
 except ImportError:
     pass
 try:
+    import myjarvis.tools.show_3d  # noqa: F401
+except ImportError:
+    pass
+try:
     import myjarvis.tools.user_profile_manage  # noqa: F401
 except ImportError:
     pass
@@ -163,6 +167,21 @@ except ImportError:
     pass
 
 try:
+    import myjarvis.tools.gmail_archive  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.mail_list  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.mail_read  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import myjarvis.tools.scan_chunks  # noqa: F401
 except ImportError:
     pass
@@ -199,7 +218,27 @@ except ImportError:
     pass
 
 try:
+    import myjarvis.tools.desktop_control  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import myjarvis.tools.status_report  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.connector_alert  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.tool_creation  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.email_read_attachment  # noqa: F401
 except ImportError:
     pass
 

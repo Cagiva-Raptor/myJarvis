@@ -355,3 +355,80 @@ class TestApprovalStoreIntegration:
         resp = client.get("/v1/approvals/pending")
         tiers = {a["tier"] for a in resp.json()["actions"]}
         assert tiers == {"trivial", "low", "medium", "high"}
+
+
+# ---------------------------------------------------------------------------
+# Approve always (scopes)
+# ---------------------------------------------------------------------------
+
+URL = "https://85ke6wyd3iq3flh5v7fcbmzitpifserv.ui.nabu.casa"
+
+
+@pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
+class TestApproveAlways:
+    def _queue_tool(self, store: ApprovalStore, command: str) -> str:
+        return _queue(
+            store,
+            action_type="tool_call",
+            description="Run tool 'shell_exec'",
+            payload={"tool": "shell_exec", "arguments": {"command": command}},
+            permission_key="tool_call:shell_exec",
+            tier=TIER_HIGH,
+        )
+
+    def test_pending_exposes_scopes(self, client, approval_store):
+        self._queue_tool(approval_store, "open %s" % URL)
+        action = client.get("/v1/approvals/pending").json()["actions"][0]
+        kinds = [scope["kind"] for scope in action["scopes"]]
+        assert kinds[0] == "once"
+        assert "url" in kinds and "urls" in kinds
+
+    def test_approve_with_url_scope_remembers(
+        self, client, approval_store, monkeypatch
+    ):
+        import myjarvis.server.approval_routes as ar
+
+        async def fake_run(payload):
+            return "ok"
+
+        monkeypatch.setattr(ar, "_run_tool_action", fake_run)
+        action_id = self._queue_tool(approval_store, "open %s" % URL)
+
+        resp = client.post(f"/v1/approvals/{action_id}/approve", json={"scope": "url"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["scope"] == "url"
+        assert body["remembered"]["key"].endswith(":url:%s" % URL)
+
+        from myjarvis.tools.approval_scopes import allowed_now
+
+        assert allowed_now(approval_store, "shell_exec", {"command": "open %s" % URL})
+
+    def test_plain_approve_does_not_remember(
+        self, client, approval_store, monkeypatch
+    ):
+        import myjarvis.server.approval_routes as ar
+
+        async def fake_run(payload):
+            return "ok"
+
+        monkeypatch.setattr(ar, "_run_tool_action", fake_run)
+        action_id = self._queue_tool(approval_store, "open %s" % URL)
+
+        resp = client.post(f"/v1/approvals/{action_id}/approve")
+        assert resp.status_code == 200
+        assert "remembered" not in resp.json()
+        assert approval_store.list_permissions() == []
+
+    def test_url_scope_without_url_is_rejected(
+        self, client, approval_store, monkeypatch
+    ):
+        import myjarvis.server.approval_routes as ar
+
+        async def fake_run(payload):
+            return "ok"
+
+        monkeypatch.setattr(ar, "_run_tool_action", fake_run)
+        action_id = self._queue_tool(approval_store, "uptime")
+        resp = client.post(f"/v1/approvals/{action_id}/approve", json={"scope": "url"})
+        assert resp.status_code == 400

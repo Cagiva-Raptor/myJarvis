@@ -18,7 +18,7 @@ def create_security_middleware() -> Any:
     - X-XSS-Protection: 1; mode=block
     - Strict-Transport-Security: max-age=31536000; includeSubDomains
     - Referrer-Policy: strict-origin-when-cross-origin
-    - Permissions-Policy: camera=(), microphone=(), geolocation=()
+    - Permissions-Policy: camera=(self), microphone=(self), geolocation=()
 
     OPTIONS requests are passed through without headers so that
     CORS preflight is not blocked.
@@ -45,10 +45,11 @@ def create_security_middleware() -> Any:
                 "max-age=31536000; includeSubDomains"
             )
             response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-            # microphone=(self): the chat UI records voice input from this same
-            # origin. An empty allowlist blocked its own feature.
+            # camera/microphone=(self): the chat UI records voice input and the
+            # hand-control overlay uses the camera, both from this same origin.
+            # An empty allowlist blocked the app's own features.
             response.headers["Permissions-Policy"] = (
-                "camera=(), microphone=(self), geolocation=()"
+                "camera=(self), microphone=(self), geolocation=()"
             )
             # media-src blob: lets the UI play synthesized speech, which arrives
             # as a blob URL; default-src alone refused it.
@@ -57,6 +58,7 @@ def create_security_middleware() -> Any:
             # violations and the UI falls back to system fonts.
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+                "connect-src 'self' http: https: ws: wss:; "
                 "media-src 'self' blob:; "
                 "font-src 'self' data:; "
                 "img-src 'self' data: blob:"
@@ -73,9 +75,10 @@ SECURITY_HEADERS = {
     "X-XSS-Protection": "1; mode=block",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Referrer-Policy": "strict-origin-when-cross-origin",
-    "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
+    "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
     "Content-Security-Policy": (
         "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "connect-src 'self' http: https: ws: wss:; "
         "media-src 'self' blob:; "
         "font-src 'self' data:; "
         "img-src 'self' data: blob:"

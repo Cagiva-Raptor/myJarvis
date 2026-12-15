@@ -15,8 +15,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Priority order: local first, then cloud.
-TTS_BACKEND_ORDER = ("local", "kokoro", "openai_tts", "cartesia")
+# Priority order: local first, then cloud. Kokoro is not part of it anymore:
+# its English voices need a spaCy model that myJarvis cannot install.
+TTS_BACKEND_ORDER = ("local", "openai_tts", "cartesia")
 
 # Voice IDs are backend-specific and NOT portable. ``speech.voice_id`` applies
 # only to ``speech.tts_backend``; if synthesis falls back to another backend we
@@ -26,6 +27,7 @@ BACKEND_DEFAULT_VOICE = {
     "kokoro": "bm_george",  # British male
     "openai_tts": "onyx",  # deepest OpenAI preset
     "cartesia": "",  # no safe static default; let Cartesia choose
+    "libra": "nina",  # first Libra voice
 }
 
 
@@ -71,7 +73,7 @@ def voice_preferences(config: "JarvisConfig") -> tuple[str, str, float]:
     """Resolve ``(tts_backend, voice_id, speed)`` from *config*."""
     speech = getattr(config, "speech", None)
     return (
-        getattr(speech, "tts_backend", "kokoro") or "kokoro",
+        getattr(speech, "tts_backend", "local") or "local",
         getattr(speech, "voice_id", "") or "",
         float(getattr(speech, "voice_speed", 1.0)),
     )

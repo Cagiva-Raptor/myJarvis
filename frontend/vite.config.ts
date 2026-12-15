@@ -23,6 +23,10 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      // The page shell is not precached, so there is no precached index.html
+      // for the service worker to bind a navigation fallback to. Disable the
+      // default fallback to avoid a "non-precached-url" runtime error.
+      navigateFallback: null,
       registerType: 'autoUpdate',
       manifest: {
         name: 'myJarvis',
@@ -37,8 +41,27 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-        navigateFallbackDenylist: [/^\/v1\//, /^\/health/, /^\/dashboard/, /^\/api\//],
+        // Disable the navigation fallback: the page shell is not precached,
+        // so binding it to index.html throws "non-precached-url" at runtime.
+        navigateFallback: null,
+        // The page shell is not precached. A precached shell made browsers keep
+        // serving an old build after a deploy. Navigations now go to the network
+        // first and fall back to the last cached shell when offline.
+        globPatterns: ['**/*.{js,css,ico,png,svg}'],
+        // The main bundle is above the 2 MiB Workbox default, so precaching
+        // failed the build. Keep it in the offline cache up to 4 MiB.
+        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        cleanupOutdatedCaches: true,
+        runtimeCaching: [
+          {
+            urlPattern: ({ request }: { request: Request }) => request.mode === 'navigate',
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'jarvis-shell',
+              networkTimeoutSeconds: 4,
+            },
+          },
+        ],
       },
     }),
   ],

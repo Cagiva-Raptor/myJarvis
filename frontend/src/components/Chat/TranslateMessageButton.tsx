@@ -78,7 +78,7 @@ export function TranslateMessageButton({ content }: Props) {
       <span ref={wrapperRef} className="relative inline-flex">
         <button
           onClick={() => setMenuOpen((open) => !open)}
-          className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+          className="p-1 rounded transition-opacity cursor-pointer"
           style={{
             color: active ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
             opacity: active || menuOpen ? 1 : undefined,

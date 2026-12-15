@@ -406,11 +406,17 @@ def _run_agent(
     # tool_names — if the caller passed --tools, the loader filters MCP
     # tools to those names; otherwise every MCP tool is included.
     from myjarvis.mcp.loader import load_mcp_tools_from_config
+    from myjarvis.mcp.loader import load_home_assistant_meta_tool
 
     mcp_tools, mcp_clients = load_mcp_tools_from_config(
         config.tools.mcp,
         allowed_names=set(tool_names) if tool_names else None,
     )
+    meta, _ha_tools, ha_clients = load_home_assistant_meta_tool()
+    # HA exposed as a single meta-tool to stay under the tool limit.
+    if meta is not None and meta.spec.name not in {t.spec.name for t in mcp_tools}:
+        mcp_tools.append(meta)
+    mcp_clients = list(mcp_clients) + list(ha_clients)
     if mcp_tools:
         # Dedup against registry tools by spec.name — first occurrence wins
         # so a registry tool always takes precedence over an MCP tool with

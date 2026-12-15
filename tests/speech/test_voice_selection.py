@@ -119,7 +119,8 @@ def test_synthesis_failure_falls_back_without_retrying_or_leaking_voice(monkeypa
             return True
 
         def synthesize(self, text, **kwargs):
-            spoken.append((self.backend_id, kwargs["voice_id"]))
+            # A backend with no default voice gets no voice_id at all.
+            spoken.append((self.backend_id, kwargs.get("voice_id", "")))
             if self.backend_id == "openai_tts":
                 raise RuntimeError("provider unavailable")
             return TTSResult(audio=b"wav", sample_rate=24000, format="wav")
@@ -139,10 +140,10 @@ def test_synthesis_failure_falls_back_without_retrying_or_leaking_voice(monkeypa
     speak("First reply", Console(), session)
     speak("Second reply", Console(), session)
 
-    assert checked == ["openai_tts", "kokoro"]
+    assert checked == ["openai_tts", "cartesia"]
     assert spoken == [
         ("openai_tts", "nova"),
-        ("kokoro", "bm_george"),
-        ("kokoro", "bm_george"),
+        ("cartesia", ""),
+        ("cartesia", ""),
     ]
     assert played == [b"wav", b"wav"]

@@ -1,6 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 import { useAppStore } from '../lib/store';
+import { useTtsStore } from '../lib/tts';
+import {
+  amplitudeBuckets,
+  reportVoiceState,
+  reportVoiceWaveform,
+} from '../lib/voice-signals';
+import { preferredInputDevice } from '../lib/audio-devices';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 
@@ -38,9 +45,19 @@ export function useSpeech(options?: UseSpeechOptions) {
   const recordingStartRef = useRef<number>(0);
   const lastSoundRef = useRef<number>(0);
   const stoppingRef = useRef(false);
+  const lastWaveformRef = useRef<number>(0);
 
   useEffect(() => {
     useAppStore.getState().setVoiceState(state);
+  }, [state]);
+
+  // Mirror the recording state to the server's voice signal bus, so an
+  // external HUD shows the same state. Idle is skipped while Jarvis speaks:
+  // voice output owns that state.
+  useEffect(() => {
+    if (state === 'recording') reportVoiceState('listening');
+    else if (state === 'transcribing') reportVoiceState('thinking');
+    else if (useTtsStore.getState().state === 'idle') reportVoiceState('idle');
   }, [state]);
 
   // Check if speech backend is available on mount
@@ -75,7 +92,10 @@ export function useSpeech(options?: UseSpeechOptions) {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const inputId = preferredInputDevice();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: inputId ? { deviceId: { exact: inputId } } : true,
+      });
       streamRef.current = stream;
 
       const recorder = new MediaRecorder(stream);
@@ -104,6 +124,7 @@ export function useSpeech(options?: UseSpeechOptions) {
           analyserRef.current = analyser;
 
           const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const floatArray = new Float32Array(analyser.fftSize);
           const tick = () => {
             if (stoppingRef.current) return;
             const rec = mediaRecorderRef.current;
@@ -118,6 +139,11 @@ export function useSpeech(options?: UseSpeechOptions) {
             const now = Date.now();
             if (rms > 0.015) {
               lastSoundRef.current = now;
+            }
+            if (now - lastWaveformRef.current >= 120) {
+              lastWaveformRef.current = now;
+              analyser.getFloatTimeDomainData(floatArray);
+              reportVoiceWaveform(amplitudeBuckets(floatArray));
             }
             const elapsed = now - recordingStartRef.current;
             const silenceDuration = now - lastSoundRef.current;

@@ -1,5 +1,21 @@
 // Must stay the first import: fills in crypto.randomUUID before any module uses it.
 import './lib/polyfills';
+
+// MediaPipe (face/hand/pose) writes informational messages to stderr, which
+// the browser shows as red errors. Filter that known noise so real errors stay visible.
+const _noise = ['GL version:', 'Graph successfully started running', 'Created TensorFlow Lite', 'XNNPACK'];
+const _origError = console.error.bind(console);
+const _origWarn = console.warn.bind(console);
+const _isNoise = (args: unknown[]) =>
+  _noise.some((n) => args.map((a) => (typeof a === 'string' ? a : '')).join(' ').includes(n));
+console.error = (...args: unknown[]) => {
+  if (_isNoise(args)) return;
+  _origError(...args);
+};
+console.warn = (...args: unknown[]) => {
+  if (_isNoise(args)) return;
+  _origWarn(...args);
+};
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';

@@ -7,9 +7,11 @@ import remarkMath from 'remark-math';
 import 'katex/dist/katex.min.css';
 import { Copy, Check } from 'lucide-react';
 import { AudioPlayer } from './AudioPlayer';
+import { Scene3DButton } from './Scene3DViewer';
 import { ToolCallCard } from './ToolCallCard';
 import { ResearchTimeline } from './ResearchTimeline';
 import { rehypeCitations } from '../../lib/rehype-citations';
+import { rehypeAttention } from '../../lib/rehype-attention';
 import { XRayFooter } from './XRayFooter';
 import { SpeakMessageButton } from './SpeakMessageButton';
 import { TranslateMessageButton } from './TranslateMessageButton';
@@ -42,6 +44,8 @@ function CodeBlockPre({ children, ...props }: any) {
   const match = /language-([\w-]+)/.exec(className);
   const lang = match ? match[1] : '';
   const code = getTextContent(codeElement?.props?.children).replace(/\n$/, '');
+
+  if (lang === 'scene3d') return <Scene3DButton source={code} />;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code);
@@ -89,7 +93,7 @@ function CopyMessageButton({ content }: { content: string }) {
   return (
     <button
       onClick={handleCopy}
-      className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+      className="p-1 rounded transition-opacity cursor-pointer"
       style={{ color: 'var(--color-text-tertiary)' }}
       title="Copy message"
     >
@@ -114,7 +118,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
   }, [message.researchSources]);
 
   const rehypePlugins = useMemo(() => {
-    const base: any[] = [[rehypeHighlight, { detect: true }], rehypeKatex];
+    const base: any[] = [[rehypeHighlight, { detect: true }], rehypeKatex, rehypeAttention];
     if (sourcesMap.size > 0) base.push([rehypeCitations, { sources: sourcesMap }]);
     return base;
   }, [sourcesMap]);
@@ -214,7 +218,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
             J.A.R.V.I.S.
           </div>
           <HudFrame
-            className="px-3.5 py-2.5"
+            className={`px-3.5 py-2.5 ${isLive ? 'hud-live-ring' : ''}`}
             style={{
               background: 'color-mix(in srgb, var(--color-accent) 4%, transparent)',
               borderLeft: '1.5px solid color-mix(in srgb, var(--color-accent) 55%, transparent)',

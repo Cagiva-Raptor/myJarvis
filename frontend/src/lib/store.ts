@@ -196,6 +196,10 @@ interface Settings {
   voiceAutoplay: boolean;
   /** Voice id per reply language; empty means the server default. */
   voiceIds: Partial<Record<LanguageCode, string>>;
+  /** Voice engine per reply language: '' = server default, else an engine id. */
+  voiceEngines: Partial<Record<LanguageCode, string>>;
+  /** Which voice engines may be used at all (toggle per engine). */
+  voiceEnginesEnabled: Record<string, boolean>;
   /** Language to listen in; 'auto' lets the transcriber decide. */
   speechLanguage: 'auto' | LanguageCode;
   /** Automatically stop recording and send when the user stops speaking. */
@@ -204,6 +208,44 @@ interface Settings {
   replyInInputLanguage: boolean;
   /** Show Google Drive as a data source (default off). */
   googleDriveEnabled: boolean;
+  /** Webcam hand control: pinch to click, pinch and move to drag. */
+  handControl: boolean;
+  /** Face mesh overlay: camera preview with face identity check. */
+  faceOverlay: boolean;
+  /** Face preview box is shown. Remembered across reloads. */
+  facePreviewOpen: boolean;
+  /** The face preview lives in its own window. */
+  facePreviewDetached: boolean;
+  /** Draw the face mesh on the main screen, also when the preview is hidden. */
+  faceMeshOnScreen: boolean;
+  /** Run the face identity check automatically. */
+  faceAutoIdentify: boolean;
+  /** Cosine score that counts as the same person. */
+  faceThreshold: number;
+  /** Draw the hand skeleton (hand pipes) in the preview. Off = only the pointer point. */
+  handSkeleton: boolean;
+  /** Draw a realistic hand shape around the pipes, in the pipe color. */
+  handRealHand: boolean;
+  /** Reverse the scroll direction when scrolling with a fist gesture. */
+  handScrollReverse: boolean;
+  /** Show a 3D button next to the camera preview. */
+  show3dButton: boolean;
+  /** The camera preview is shown. Remembered across reloads. */
+  handPreviewOpen: boolean;
+  /** The preview lives in its own window, so it can go to a second screen. */
+  handPreviewDetached: boolean;
+  /** Scale of the round HUD orb. Changed with Alt+- and Alt++. */
+  hudRingScale: number;
+  /** Corner the HUD orb is anchored to. Its spot is kept from that corner. */
+  hudRingAnchor: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  /** Open the left menu over the page instead of pushing the page to the right. */
+  sidebarOverlay: boolean;
+  /** Close the left menu after a click on a chat or a nav item. */
+  sidebarCloseOnSelect: boolean;
+  /** Mails per page in the Mail view. */
+  mailPageSize: number;
+  /** Open web pages inside the Jarvis UI (iframe) instead of a separate browser tab. */
+  browserOpenInJarvis: boolean;
 }
 
 function loadSettings(): Settings {
@@ -222,10 +264,31 @@ function loadSettings(): Settings {
     voiceOutputEnabled: false,
     voiceAutoplay: false,
     voiceIds: {},
+    voiceEngines: {},
+    voiceEnginesEnabled: { libra: true, pocket_tts: true, local: true, openai_tts: true, cartesia: true, piper: true },
     speechLanguage: 'auto',
     voiceAutoSend: false,
     replyInInputLanguage: true,
     googleDriveEnabled: false,
+    handControl: false,
+    faceOverlay: false,
+    facePreviewOpen: true,
+    facePreviewDetached: false,
+    faceMeshOnScreen: false,
+    faceAutoIdentify: true,
+    faceThreshold: 0.55,
+    handSkeleton: true,
+    handRealHand: false,
+    handScrollReverse: false,
+    show3dButton: true,
+    handPreviewOpen: true,
+    handPreviewDetached: false,
+    hudRingScale: 1,
+    hudRingAnchor: 'top-right',
+    sidebarOverlay: false,
+    sidebarCloseOnSelect: false,
+    mailPageSize: 100,
+    browserOpenInJarvis: true,
   };
   try {
     const raw = readWithLegacy(SETTINGS_KEY, LEGACY_SETTINGS_KEY);
@@ -264,6 +327,10 @@ interface AppState {
   selectedModel: string;
   serverInfo: ServerInfo | null;
   savings: SavingsData | null;
+  scene3d: { title: string; source: string } | null;
+  scene3dOpen: boolean;
+  setScene3d: (scene: { title: string; source: string } | null) => void;
+  setScene3dOpen: (open: boolean) => void;
 
   // Settings
   settings: Settings;
@@ -273,6 +340,12 @@ interface AppState {
 
   // Sidebar
   sidebarOpen: boolean;
+
+  // Context Field (desktop only): when it grows over the chat it is a fixed
+  // panel, so the HUD header must know how much room is left on the right.
+  contextFieldExpanded: boolean;
+  /** Expanded panel width as a fraction of the viewport (0.4 - 1). */
+  contextFieldWidth: number;
 
   // Actions: conversations
   loadConversations: () => void;
@@ -326,6 +399,8 @@ interface AppState {
   setCommandPaletteOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
+  setContextFieldExpanded: (expanded: boolean) => void;
+  setContextFieldWidth: (width: number) => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -379,11 +454,17 @@ export const useAppStore = create<AppState>((set, get) => {
     selectedModel: '',
     serverInfo: null,
     savings: null,
+    scene3d: null,
+    scene3dOpen: false,
+    setScene3d: (scene: { title: string; source: string } | null) => set({ scene3d: scene, scene3dOpen: scene !== null }),
+    setScene3dOpen: (open: boolean) => set({ scene3dOpen: open }),
 
     settings: loadSettings(),
 
     commandPaletteOpen: false,
     sidebarOpen: false,
+    contextFieldExpanded: false,
+    contextFieldWidth: 0.9,
 
     // ── Conversations ───────────────────────────────────────────────
 
@@ -737,6 +818,8 @@ export const useAppStore = create<AppState>((set, get) => {
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
+    setContextFieldExpanded: (expanded) => set({ contextFieldExpanded: expanded }),
+    setContextFieldWidth: (width) => set({ contextFieldWidth: width }),
 
     // ── Agents ─────────────────────────────────────────────────────
 

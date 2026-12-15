@@ -13,6 +13,10 @@ export type Hand3DCal = {
   mirror: number;
   scaleMult: number;
   offsetZ: number;
+  shiftForward: number;
+  shiftSide: number;
+  previewOffsetX: number;
+  previewOffsetY: number;
 };
 
 const DEFAULT_CAL: Hand3DCal = {
@@ -22,6 +26,10 @@ const DEFAULT_CAL: Hand3DCal = {
   mirror: -1,
   scaleMult: 1.15,
   offsetZ: 0,
+  shiftForward: 0,
+  shiftSide: 0,
+  previewOffsetX: 0,
+  previewOffsetY: 0,
 };
 
 export function readHand3DCal(): Hand3DCal {
@@ -84,23 +92,27 @@ export class Hand3DRenderer {
 
   private cal: Hand3DCal = readHand3DCal();
   private savedCal: Hand3DCal = readHand3DCal();
+  private debugTick = 0;
+  private interactive: boolean;
   private calMode = false;
   private hudEl: HTMLDivElement | null = null;
-  private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onKeyDownBound: (e: KeyboardEvent) => void = () => {};
   private toggleCalBound = () => this.toggleCal();
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, opts: { interactive?: boolean } = {}) {
+    this.interactive = opts.interactive ?? true;
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(0, 1, 0, 1, -2000, 2000);
 
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
-    this.setupCalibrationHud();
-
-    this.onKeyDownBound = (e: KeyboardEvent) => this.handleKey(e);
-    window.addEventListener('keydown', this.onKeyDownBound);
-    window.addEventListener('myjarvis-hand3d-toggle-cal', this.toggleCalBound);
+    if (this.interactive) {
+      this.setupCalibrationHud();
+      this.onKeyDownBound = (e: KeyboardEvent) => this.handleKey(e);
+      window.addEventListener('keydown', this.onKeyDownBound);
+      window.addEventListener('myjarvis-hand3d-toggle-cal', this.toggleCalBound);
+    }
 
     this.loadModel();
   }
@@ -149,6 +161,8 @@ export class Hand3DRenderer {
       `mirror: <b>${this.cal.mirror}</b> [7] | ` +
       `scale: <b>${this.cal.scaleMult.toFixed(2)}</b> [8/9]<br>` +
       `diepte (voor/achter): <b>${this.cal.offsetZ}</b> [[ / ]] | ` +
+      `schuif vooruit/opzij: <b>${this.cal.shiftForward}</b> [W/S] <b>${this.cal.shiftSide}</b> [A/D] | ` +
+      `preview offset: <b>${this.cal.previewOffsetX}</b> [J/L] <b>${this.cal.previewOffsetY}</b> [I/K] | ` +
       `Terug naar opgeslagen [0]`;
   }
 
@@ -185,6 +199,14 @@ export class Hand3DRenderer {
       case '9': this.cal.scaleMult = +(this.cal.scaleMult + 0.05).toFixed(2); break;
       case '[': this.cal.offsetZ -= (e.shiftKey ? 20 : 5); break;
       case ']': this.cal.offsetZ += (e.shiftKey ? 20 : 5); break;
+      case 'w': case 'W': this.cal.shiftForward += (e.shiftKey ? 2 : 8); break;
+      case 's': case 'S': this.cal.shiftForward -= (e.shiftKey ? 2 : 8); break;
+      case 'd': case 'D': this.cal.shiftSide += (e.shiftKey ? 2 : 8); break;
+      case 'a': case 'A': this.cal.shiftSide -= (e.shiftKey ? 2 : 8); break;
+      case 'j': case 'J': this.cal.previewOffsetX -= (e.shiftKey ? 2 : 8); break;
+      case 'l': case 'L': this.cal.previewOffsetX += (e.shiftKey ? 2 : 8); break;
+      case 'i': case 'I': this.cal.previewOffsetY -= (e.shiftKey ? 2 : 8); break;
+      case 'k': case 'K': this.cal.previewOffsetY += (e.shiftKey ? 2 : 8); break;
       case '0':
         this.cal = { ...this.savedCal };
         break;
@@ -225,7 +247,7 @@ export class Hand3DRenderer {
       const wireMesh = new THREE.SkinnedMesh(mesh.geometry, wireMat);
       wireMesh.bind(mesh.skeleton, mesh.bindMatrix);
       wireMesh.frustumCulled = false;
-      mesh.parent?.add(wireMesh);
+      (mesh.parent ?? object).add(wireMesh);
     }
 
     object.updateMatrixWorld(true);
@@ -260,6 +282,8 @@ export class Hand3DRenderer {
       (gltf) => {
         const template = gltf.scene.children[0];
         this.rigs = [this.createRig(template), this.createRig(template)];
+        // Only the posed clones may render. The glTF original would stay visible at the origin.
+        for (const child of [...gltf.scene.children]) child.removeFromParent();
         this.loaded = true;
       },
       undefined,
@@ -304,18 +328,20 @@ export class Hand3DRenderer {
     const handSizePx = pWrist.distanceTo(pMiddle) || 20;
     const scale = handSizePx / rig.restHandSize;
     rig.group.scale.set(mirrorSign * scale * this.cal.scaleMult, scale * this.cal.scaleMult, scale * this.cal.scaleMult);
-    rig.group.position.copy(pWrist);
-    rig.group.position.z += this.cal.offsetZ;
-
     const forward = new THREE.Vector3().subVectors(pMiddle, pWrist).normalize();
     const across = new THREE.Vector3().subVectors(pPinky, pIndex).normalize();
     const palmNormal = new THREE.Vector3().crossVectors(forward, across).normalize();
     const orthoAcross = new THREE.Vector3().crossVectors(palmNormal, forward).normalize();
 
+    rig.group.position.copy(pWrist)
+      .addScaledVector(forward, this.cal.shiftForward)
+      .addScaledVector(orthoAcross, this.cal.shiftSide);
+    rig.group.position.z += this.cal.offsetZ;
+
     const rotMatrix = new THREE.Matrix4().makeBasis(
-      orthoAcross.multiplyScalar(mirrorSign),
-      palmNormal,
+      palmNormal.clone().negate(),
       forward.clone().negate(),
+      across,
     );
     rig.group.quaternion.setFromRotationMatrix(rotMatrix);
 
@@ -327,6 +353,22 @@ export class Hand3DRenderer {
     );
     rig.group.quaternion.multiply(new THREE.Quaternion().setFromEuler(offsetEuler));
     rig.group.updateMatrixWorld(true);
+
+    if (localStorage.getItem('myjarvis-hand3d-debug') === '1' && this.debugTick % 30 === 0) {
+      const ring = rig.bones[16];
+      const tipB = rig.bones[9];
+      const wb = new THREE.Vector3();
+      const tb = new THREE.Vector3();
+      rig.bones[0]?.getWorldPosition(wb);
+      tipB?.getWorldPosition(tb);
+      console.log('RIGDIR', JSON.stringify({
+        wristToIndexTipBone: tb.clone().sub(wb).toArray().map((v) => +v.toFixed(3)),
+        wristToIndexTipLm: toScreen(8).sub(pWrist).toArray().map((v) => +v.toFixed(1)),
+        handForward: forward.toArray().map((v) => +v.toFixed(3)),
+        palmNormal: palmNormal.toArray().map((v) => +v.toFixed(3)),
+        ringBone: ring ? 'ok' : 'none',
+      }));
+    }
 
     for (let i = 1; i < rig.bones.length; i++) {
       const bone = rig.bones[i];
@@ -369,14 +411,42 @@ export class Hand3DRenderer {
         const currentLocalDir = currentWorldDir.clone().applyMatrix4(invParentMat).normalize();
         const targetLocalDir = targetWorldDir.clone().applyMatrix4(invParentMat).normalize();
 
+        if (localStorage.getItem('myjarvis-hand3d-debug') === '1' && this.debugTick % 30 === 0 && i === 9) {
+          console.log('BONE9', JSON.stringify({
+            parentDet: +parentMat.determinant().toFixed(3),
+            curLocal: currentLocalDir.toArray().map((v) => +v.toFixed(3)),
+            tgtLocal: targetLocalDir.toArray().map((v) => +v.toFixed(3)),
+            restLen: +restLen.toFixed(3),
+            targetLen: +targetLen.toFixed(1),
+          }));
+        }
         const localDelta = new THREE.Quaternion().setFromUnitVectors(currentLocalDir, targetLocalDir);
         bone.quaternion.copy(rig.restQuat[i]);
         bone.quaternion.premultiply(localDelta);
-
-        const stretch = THREE.MathUtils.clamp(targetLen / restLen, 0.75, 1.45);
-        bone.scale.set(1, 1, stretch);
         bone.updateMatrixWorld(true);
       }
+    }
+
+    if (localStorage.getItem('myjarvis-hand3d-debug') === '1' && ++this.debugTick % 30 === 0) {
+      const tipBones = [4, 9, 14, 19, 24];
+      const tipLms = [4, 8, 12, 16, 20];
+      const wristBone = new THREE.Vector3();
+      rig.bones[0]?.getWorldPosition(wristBone);
+      const rows = tipBones.map((bi, k) => {
+        const tip = new THREE.Vector3();
+        rig.bones[bi]?.getWorldPosition(tip);
+        const target = toScreen(tipLms[k]);
+        return {
+          finger: HAND_JOINTS[bi],
+          errorPx: +tip.distanceTo(target).toFixed(1),
+          boneTipY: +tip.y.toFixed(1),
+          targetTipY: +target.y.toFixed(1),
+          wristY: +pWrist.y.toFixed(1),
+          boneReachPx: +tip.distanceTo(wristBone).toFixed(1),
+          targetReachPx: +target.distanceTo(pWrist).toFixed(1),
+        };
+      });
+      console.table(rows);
     }
   }
 
@@ -388,6 +458,8 @@ export class Hand3DRenderer {
     _activeIndex: number,
   ) {
     if (!this.loaded || this.rigs.length === 0) return;
+
+    if (!this.interactive) this.cal = readHand3DCal();
 
     if (cw > 1 && ch > 1 && (this.width !== cw || this.height !== ch)) {
       this.resize(cw, ch);
@@ -409,9 +481,11 @@ export class Hand3DRenderer {
   }
 
   dispose() {
-    window.removeEventListener('keydown', this.onKeyDownBound);
-    window.removeEventListener('myjarvis-hand3d-toggle-cal', this.toggleCalBound);
-    this.hudEl?.remove();
+    if (this.interactive) {
+      window.removeEventListener('keydown', this.onKeyDownBound);
+      window.removeEventListener('myjarvis-hand3d-toggle-cal', this.toggleCalBound);
+      this.hudEl?.remove();
+    }
     this.renderer.dispose();
   }
 }

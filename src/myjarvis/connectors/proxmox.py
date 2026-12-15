@@ -421,8 +421,50 @@ class ProxmoxConnector(BaseConnector):
         self._status.state = "idle"
         self._status.last_sync = datetime.now()
 
+    # Cached (timestamp, offline node names) so the status poll does not
+    # hammer the Proxmox API on every 5-second UI refresh.
+    _offline_cache: Optional[tuple[float, list[str]]] = None
+    _OFFLINE_CACHE_TTL = 30.0
+
+    def _offline_nodes(self) -> list[str]:
+        """Return the names of cluster nodes that are not online.
+
+        Cached for a short while to keep the status poll cheap. An empty
+        list means every node is online (or the check could not run).
+        """
+        now = time.monotonic()
+        cached = self._offline_cache
+        if cached and now - cached[0] < self._OFFLINE_CACHE_TTL:
+            return cached[1]
+        offline: list[str] = []
+        try:
+            cfg = self._load_config()
+            nodes = _request(cfg, "GET", "/nodes", timeout=5.0)
+            if isinstance(nodes, list):
+                for node in nodes:
+                    name = node.get("node") or node.get("name") or "unknown"
+                    if node.get("status") != "online":
+                        offline.append(name)
+        except Exception:  # noqa: BLE001
+            pass
+        self._offline_cache = (now, offline)
+        return offline
+
     def sync_status(self) -> SyncStatus:
-        return self._status
+        status = self._status
+        offline = self._offline_nodes()
+        if offline:
+            # Surface the offline node as a sync error so the Data Sources UI
+            # marks the card as needing attention and sorts it to the top.
+            return SyncStatus(
+                state="error",
+                items_synced=status.items_synced,
+                items_total=status.items_total,
+                last_sync=status.last_sync,
+                error=f"Node {offline[0]} is offline"
+                + (f" (+{len(offline) - 1} more)" if len(offline) > 1 else ""),
+            )
+        return status
 
     # ---- MCP-style helpers for management (used by agent tools) ----
     def list_vms(self) -> list[Dict[str, Any]]:

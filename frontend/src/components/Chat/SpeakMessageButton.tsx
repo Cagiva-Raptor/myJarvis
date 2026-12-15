@@ -33,7 +33,7 @@ export function SpeakMessageButton({ messageId, content }: Props) {
         onClick={() =>
           busy ? stop() : speak(messageId, content, { voiceId, language: language ?? undefined })
         }
-        className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+        className="p-1 rounded transition-opacity cursor-pointer opacity-100"
         style={{
           color: busy ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
           opacity: busy ? 1 : undefined,

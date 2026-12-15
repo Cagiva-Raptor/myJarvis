@@ -26,9 +26,12 @@ from myjarvis.server.dashboard import dashboard_router
 from myjarvis.server.digest_routes import create_digest_router
 from myjarvis.server.email_router import router as email_router
 from myjarvis.server.mailbox_router import router as mailbox_router
+from myjarvis.server.browser_router import router as browser_router
 from myjarvis.server.research_router import router as research_router
 from myjarvis.server.routes import router
 from myjarvis.server.upload_router import router as upload_router
+from myjarvis.server.users_router import router as users_router
+from myjarvis.server.vision_routes import router as vision_router
 
 logger = logging.getLogger(__name__)
 _MANAGED_SHUTDOWN_GRACE_SECONDS = 0.25
@@ -131,26 +134,41 @@ def _restore_sendblue_bindings(app: FastAPI) -> None:
         logger.debug("SendBlue binding restore skipped: %s", exc)
 
 
-# No-cache headers applied to static file responses
+# No-cache headers applied to the page shell, so a new build is picked up.
 _NO_CACHE_HEADERS = {
     "Cache-Control": "no-cache, no-store, must-revalidate",
     "Pragma": "no-cache",
     "Expires": "0",
 }
 
+# Long cache headers for static files whose names contain a content hash.
+_IMMUTABLE_CACHE_HEADERS = {
+    "Cache-Control": "public, max-age=31536000, immutable",
+}
 
-class _NoCacheStaticFiles(StaticFiles):
-    """StaticFiles subclass that adds no-cache headers to every response."""
+# The vision model and WASM files are large (about 19 MB together). Without a
+# cache the browser downloads them again on every page load, which made the
+# face login take many seconds. A day is enough; a new model gets picked up
+# after that.
+_MODEL_CACHE_HEADERS = {
+    "Cache-Control": "public, max-age=86400",
+}
+
+
+class _CachedStaticFiles(StaticFiles):
+    """StaticFiles for /assets, whose file names contain a content hash."""
 
     async def __call__(self, scope, receive, send):
         async def _send_with_headers(message):
             if message["type"] == "http.response.start":
-                extra = [(k.encode(), v.encode()) for k, v in _NO_CACHE_HEADERS.items()]
-                # Remove etag and last-modified
+                extra = [
+                    (k.encode(), v.encode())
+                    for k, v in _IMMUTABLE_CACHE_HEADERS.items()
+                ]
                 existing = [
                     (k, v)
                     for k, v in message.get("headers", [])
-                    if k.lower() not in (b"etag", b"last-modified")
+                    if k.lower() != b"cache-control"
                 ]
                 message = {**message, "headers": existing + extra}
             await send(message)
@@ -484,9 +502,43 @@ def create_app(
     app.include_router(upload_router)
     app.include_router(email_router)
     app.include_router(mailbox_router)
+    app.include_router(browser_router)
+    app.include_router(browser_router)
     app.include_router(research_router)
     app.include_router(analytics_router)
+    app.include_router(vision_router)
+    app.include_router(users_router)
     include_all_routes(app)
+
+    # Reminders and scheduled batches: the router plus a small background
+    # runner that executes due batches through the local agent endpoint.
+    try:
+        from myjarvis.server.routines_router import (
+            RoutineRunner,
+            create_routines_router,
+        )
+
+        app.include_router(create_routines_router())
+
+        @app.on_event("startup")
+        async def _start_routine_runner() -> None:
+            try:
+                from myjarvis.routines import RoutineStore
+
+                RoutineStore().seed_defaults()
+            except Exception:
+                logger.debug("Batch seeding failed", exc_info=True)
+            runner = RoutineRunner(app)
+            app.state.routine_runner = runner
+            runner.start()
+
+        @app.on_event("shutdown")
+        async def _stop_routine_runner() -> None:
+            runner = getattr(app.state, "routine_runner", None)
+            if runner is not None:
+                runner.stop()
+    except Exception:
+        logger.debug("Routines wiring failed", exc_info=True)
 
     # Restore SendBlue channel bindings from database on startup
     _restore_sendblue_bindings(app)
@@ -540,6 +592,14 @@ def create_app(
     except Exception as exc:
         logger.debug("Security middleware init skipped: %s", exc)
 
+    # Session middleware: resolves the logged-in user on every request.
+    try:
+        from myjarvis.server.auth_middleware import SessionMiddleware
+
+        app.add_middleware(SessionMiddleware)
+    except Exception as exc:
+        logger.debug("Session middleware init skipped: %s", exc)
+
     # API key authentication middleware
     if api_key:
         try:
@@ -586,7 +646,7 @@ def create_app(
         if assets_dir.is_dir():
             app.mount(
                 "/assets",
-                _NoCacheStaticFiles(directory=assets_dir),
+                _CachedStaticFiles(directory=assets_dir),
                 name="static-assets",
             )
 
@@ -598,7 +658,12 @@ def create_app(
                 # Path traversal prevention
                 resolved_root = static_dir.resolve()
                 if candidate.is_relative_to(resolved_root) and candidate.is_file():
-                    return FileResponse(candidate, headers=_NO_CACHE_HEADERS)
+                    headers = (
+                        _MODEL_CACHE_HEADERS
+                        if full_path.startswith("models/")
+                        else _NO_CACHE_HEADERS
+                    )
+                    return FileResponse(candidate, headers=headers)
             return FileResponse(
                 static_dir / "index.html",
                 headers=_NO_CACHE_HEADERS,

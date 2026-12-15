@@ -43,7 +43,9 @@ def create_digest_router(*, db_path: str = "") -> APIRouter:
         """Return the latest digest artifact."""
         artifact = store.get_today()
         if artifact is None:
-            raise HTTPException(status_code=404, detail="No digest for today")
+            # Return 200 (not 404) so browsers don't log a console error when
+            # the frontend polls for digest audio availability.
+            return {"audio_available": False}
         return {
             "text": artifact.text,
             "sections": artifact.sections,

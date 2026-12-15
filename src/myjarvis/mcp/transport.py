@@ -271,6 +271,7 @@ class StreamableHTTPTransport(MCPTransport):
         token: Optional[str] = None,
         connect_timeout: float = 10.0,
         request_timeout: float = 60.0,
+        verify: bool = True,
     ) -> None:
         import httpx
 
@@ -278,6 +279,7 @@ class StreamableHTTPTransport(MCPTransport):
         self._token = token
         self._session_id: Optional[str] = None
         self._client = httpx.Client(
+            verify=verify,
             timeout=httpx.Timeout(
                 connect=connect_timeout,
                 read=request_timeout,

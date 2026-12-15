@@ -349,7 +349,7 @@ function stepColor(stepType: string): string {
 function StepDataView({ data }: { data: TraceStepData }) {
   const [expanded, setExpanded] = useState(false);
 
-  const entries = Object.entries(data).filter(
+  const entries = Object.entries(data || {}).filter(
     ([, v]) => v !== undefined && v !== null && v !== '',
   );
 
@@ -477,7 +477,7 @@ export function TraceDebugger({ apiUrl }: { apiUrl: string }) {
 
   // Compute totals for detail header
   const totalDuration =
-    traceDetail?.steps.reduce((sum, s) => sum + s.duration_ms, 0) ?? 0;
+    traceDetail?.steps?.reduce((sum, s) => sum + (s.duration_ms || 0), 0) ?? 0;
 
   // --- Empty state ---
   if (!listLoading && traces.length === 0 && !error) {
@@ -531,7 +531,7 @@ export function TraceDebugger({ apiUrl }: { apiUrl: string }) {
                 <div style={styles.traceItemId}>{truncateId(trace.id)}</div>
                 <div style={styles.traceItemQuery}>{trace.query}</div>
                 <div style={styles.traceItemMeta}>
-                  <span>{trace.steps.length} steps</span>
+                  <span>{(trace.steps || []).length} steps</span>
                   <span>{formatTimestamp(trace.created_at)}</span>
                 </div>
               </div>

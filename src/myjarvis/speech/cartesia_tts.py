@@ -7,7 +7,7 @@ Requires CARTESIA_API_KEY environment variable or config.
 from __future__ import annotations
 
 import os
-from typing import List
+from typing import Dict, List
 
 import httpx
 
@@ -21,7 +21,9 @@ def _cartesia_synthesize(
     api_key: str,
     text: str,
     voice_id: str,
-    model: str = "sonic",
+    # "sonic" and "sonic-2" are sunsetted by Cartesia; the alias always points
+    # at the current model.
+    model: str = "sonic-latest",
     output_format: str = "mp3",
     speed: float = 1.0,
     language: str = "en",
@@ -47,7 +49,10 @@ def _cartesia_synthesize(
         },
         timeout=120.0,
     )
-    resp.raise_for_status()
+    if resp.status_code >= 400:
+        # httpx drops the body; Cartesia's reason ("Model sunsetted", ...) is the
+        # only useful part, so pass it on to the caller and the settings page.
+        raise RuntimeError(f"Cartesia error {resp.status_code}: {resp.text[:300]}")
     return resp.content
 
 
@@ -58,7 +63,7 @@ class CartesiaTTSBackend(TTSBackend):
     backend_id = "cartesia"
 
     def __init__(
-        self, *, api_key: str = "", model: str = "sonic", language: str = "en"
+        self, *, api_key: str = "", model: str = "sonic-latest", language: str = "en"
     ) -> None:
         self._api_key = api_key or os.environ.get("CARTESIA_API_KEY", "")
         self._model = model
@@ -97,7 +102,8 @@ class CartesiaTTSBackend(TTSBackend):
             metadata={"backend": "cartesia", "model": self._model},
         )
 
-    def available_voices(self) -> List[str]:
+    def _list_voices(self) -> List[dict]:
+        """Fetch the account's voices (id, name, ...) from Cartesia."""
         if not self._api_key:
             return []
         resp = httpx.get(
@@ -109,7 +115,37 @@ class CartesiaTTSBackend(TTSBackend):
             timeout=30.0,
         )
         resp.raise_for_status()
-        return [v["id"] for v in resp.json()]
+        return list(resp.json())
+
+    def available_voices(self) -> List[str]:
+        """Voice IDs grouped by language; the backend's own language comes first."""
+        preferred = (self._language or "").lower()
+
+        def order(voice: dict) -> tuple:
+            language = (voice.get("language") or "").lower()
+            return (
+                language != preferred,  # own language on top
+                language,  # then one block per language, A-Z
+                (voice.get("name") or "").lower(),
+            )
+
+        return [v["id"] for v in sorted(self._list_voices(), key=order)]
+
+    def available_voice_names(self) -> Dict[str, str]:
+        """Cartesia voices carry a name and a language; show both in the UI.
+
+        The language comes first, because the catalog mixes 30+ languages and
+        the name alone does not tell which one a voice speaks.
+        """
+        names: Dict[str, str] = {}
+        for voice in self._list_voices():
+            voice_id = voice.get("id")
+            name = (voice.get("name") or "").strip()
+            language = (voice.get("language") or "").strip().upper()
+            if not (voice_id and name):
+                continue
+            names[voice_id] = f"{language} · {name}" if language else name
+        return names
 
     def health(self) -> bool:
         return bool(self._api_key)

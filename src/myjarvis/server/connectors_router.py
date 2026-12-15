@@ -25,6 +25,17 @@ else:
 
 logger = logging.getLogger(__name__)
 
+
+def _session_user(request):  # noqa: ANN001 - Request, kept loose to avoid a cycle
+    """Return the logged-in user for this request, if any."""
+    try:
+        from myjarvis.server.users_router import current_user
+
+        return current_user(request)
+    except Exception:  # noqa: BLE001 - scoping is best effort
+        return None
+
+
 # Module-level cache of connector instances (keyed by connector_id).
 _instances: Dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
@@ -632,11 +643,21 @@ def create_connectors_router():
         return {"connector_id": new_id, "display_name": display}
 
     @router.get("")
-    async def list_connectors():
-        """List all registered connectors with their connection status."""
+    async def list_connectors(request: Request):
+        """List the connectors this user may see.
+
+        A connector belongs to the user who connected it. Another user sees it
+        only after the owner shares it. Requests without a session (desktop
+        shell, tests) still see everything.
+        """
         _ensure_connectors_registered()
+        from myjarvis.core import users as user_store
+
+        user = _session_user(request)
         results = []
         for key in sorted(ConnectorRegistry.keys()):
+            if user is not None and not user_store.can_access("connector", key, user):
+                continue
             try:
                 instance = _get_or_create(key)
                 results.append(_connector_summary(key, instance))
@@ -652,7 +673,7 @@ def create_connectors_router():
         return {"connectors": results}
 
     @router.get("/{connector_id}")
-    async def connector_detail(connector_id: str):
+    async def connector_detail(connector_id: str, request: Request):
         """Return detail for a single connector."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -660,6 +681,10 @@ def create_connectors_router():
                 status_code=404,
                 detail=f"Connector '{connector_id}' not found",
             )
+        from myjarvis.core import users as user_store
+
+        if not user_store.can_access("connector", connector_id, _session_user(request)):
+            raise HTTPException(status_code=403, detail="This source belongs to another user")
         instance = _get_or_create(connector_id)
 
         # Try to get an OAuth URL if applicable; ignore errors for non-OAuth
@@ -710,7 +735,7 @@ def create_connectors_router():
 
     @router.post("/{connector_id}/connect")
     @_serialized_async
-    async def connect_connector(connector_id: str, req: ConnectRequest):
+    async def connect_connector(connector_id: str, req: ConnectRequest, request: Request):
         """Connect a connector using the supplied credentials."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -719,6 +744,12 @@ def create_connectors_router():
                 detail=f"Connector '{connector_id}' not found",
             )
         _reject_pending_disconnect(connector_id)
+        # The first user who connects a source owns it. Sharing is explicit.
+        from myjarvis.core import users as user_store
+
+        user = _session_user(request)
+        if user is not None:
+            user_store.claim_resource("connector", connector_id, user["id"])
         instance = _get_or_create(connector_id)
 
         try:
@@ -1064,6 +1095,17 @@ def create_connectors_router():
                 detail=f"Disconnected, but indexed-data cleanup failed: {exc}",
             )
 
+        # The mail triage catalogue (mail_intel.db) is separate from the
+        # knowledge index; purge it too so a disconnected mailbox stops
+        # showing up in the status report and the inbox.
+        try:
+            from myjarvis import mail_intel
+
+            if hasattr(instance, "mark_read") and hasattr(instance, "trash"):
+                mail_intel.purge_account(connector_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("Mail cache purge failed for %s", connector_id, exc_info=True)
+
         with _sync_lock:
             _sync_cancel_events.pop(connector_id, None)
             _sync_threads.pop(connector_id, None)
@@ -1338,6 +1380,16 @@ def create_connectors_router():
         if isinstance(baseline_items, int):
             new_items_synced = max(0, items_synced - baseline_items)
 
+        # An alert the user already looked at (in the UI or via chat) is
+        # still an alert, but it no longer needs the red error state.
+        acknowledged = False
+        try:
+            from myjarvis.connectors.alert_acks import is_acknowledged
+
+            acknowledged = is_acknowledged(connector_id, effective_error)
+        except Exception:  # noqa: BLE001
+            acknowledged = False
+
         return {
             "connector_id": connector_id,
             "state": effective_state,
@@ -1347,7 +1399,61 @@ def create_connectors_router():
             "last_sync": last_sync_str,
             "oldest_item_date": oldest_item_date,
             "error": effective_error,
+            "acknowledged": acknowledged,
         }
+
+    @router.post("/{connector_id}/alert/acknowledge")
+    def acknowledge_alert(
+        connector_id: str, payload: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Mark the current alert of a connector as seen.
+
+        The Data Sources view and the chat tool call this once the user says
+        they already looked at the warning. The card then switches from the
+        red error state to the orange warning state. The body may carry
+        ``{"error": "..."}`` so the client marks exactly what it showed;
+        without it the connector's current error is used.
+        """
+        _ensure_connectors_registered()
+        from myjarvis.core.registry import ConnectorRegistry
+
+        if not ConnectorRegistry.contains(connector_id):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Connector '{connector_id}' not found",
+            )
+
+        error = str((payload or {}).get("error") or "").strip()
+        if not error:
+            error = str(_sync_state.get(connector_id, {}).get("error") or "").strip()
+        if not error:
+            instance = _get_or_create(connector_id)
+            try:
+                error = str(instance.sync_status().error or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=500, detail=str(exc))
+        if not error:
+            raise HTTPException(
+                status_code=400, detail="This connector has no active alert"
+            )
+
+        from myjarvis.connectors.alert_acks import acknowledge
+
+        acknowledge(connector_id, error)
+        return {
+            "connector_id": connector_id,
+            "acknowledged": True,
+            "error": error,
+        }
+
+    @router.delete("/{connector_id}/alert/acknowledge")
+    def clear_alert_acknowledgement(connector_id: str) -> Dict[str, Any]:
+        """Undo "mark as seen" so the alert is red again."""
+        _ensure_connectors_registered()
+        from myjarvis.connectors.alert_acks import clear
+
+        clear(connector_id)
+        return {"connector_id": connector_id, "acknowledged": False}
 
     return router
 

@@ -29,6 +29,8 @@ export function ConversationList({ searchQuery }: Props) {
   const selectConversation = useAppStore((s) => s.selectConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
   const setConversationRetention = useAppStore((s) => s.setConversationRetention);
+  const closeOnSelect = useAppStore((s) => s.settings.sidebarCloseOnSelect);
+  const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
 
   const filtered = searchQuery
     ? conversations.filter((c) =>
@@ -67,6 +69,7 @@ export function ConversationList({ searchQuery }: Props) {
               onClick={() => {
                 selectConversation(conv.id);
                 navigate('/');
+                if (closeOnSelect) setSidebarOpen(false);
               }}
               className="flex-1 text-left px-3 py-2 min-w-0 cursor-pointer"
             >

@@ -10,7 +10,9 @@ for _mod in ("faster_whisper", "whisper_cpp", "openai_whisper", "deepgram"):
         pass
 
 # Optional TTS backends — each registers itself via @TTSRegistry.register()
-for _mod in ("local_tts", "cartesia_tts", "kokoro_tts", "openai_tts"):
+# kokoro_tts is no longer loaded: its English G2P pulls in a spaCy model that
+# myJarvis cannot install, and the failed download killed the server process.
+for _mod in ("local_tts", "cartesia_tts", "openai_tts", "libra_tts", "pocket_tts_backend", "piper_tts"):
     try:
         importlib.import_module(f".{_mod}", __name__)
     except ImportError:

@@ -75,6 +75,31 @@ export class ConnectorApiError extends Error {
   }
 }
 
+/** Mark the current alert of a connector as seen. The Data Sources card
+ *  switches from the red error state to the orange warning state. */
+export async function acknowledgeConnectorAlert(id: string, error?: string): Promise<void> {
+  const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}/alert/acknowledge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ error: error ?? '' }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Failed to mark alert as seen: ${res.status}`);
+  }
+}
+
+/** Undo "mark as seen" so the alert shows red again. */
+export async function clearConnectorAlertAck(id: string): Promise<void> {
+  const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}/alert/acknowledge`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Failed to undo seen state: ${res.status}`);
+  }
+}
+
 export async function disconnectSource(
   id: string,
   signal?: AbortSignal,

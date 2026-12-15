@@ -118,7 +118,16 @@ export const authHeaders = (
   extra: Record<string, string> = {},
 ): Record<string, string> => {
   const key = getApiKey();
-  return key ? { ...extra, Authorization: `Bearer ${key}` } : { ...extra };
+  let session = '';
+  try {
+    session = localStorage.getItem('myjarvis-session') || '';
+  } catch {
+    // Storage can be blocked; the session cookie still applies.
+  }
+  const headers: Record<string, string> = { ...extra };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (session) headers['X-Jarvis-Session'] = session;
+  return headers;
 };
 
 // Centralized fetch for the local server: prepends getBase() and injects the
@@ -310,9 +319,8 @@ export async function preloadModel(modelName: string, owner?: string): Promise<v
     return;
   }
   // Trigger Ollama to load the model into memory (empty prompt, no generation).
-  const ollamaUrl = 'http://127.0.0.1:11434';
   try {
-    const res = await fetch(`${ollamaUrl}/api/generate`, {
+    const res = await apiFetch(`/v1/ollama/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: modelName, prompt: '', keep_alive: '5m' }),
@@ -462,6 +470,29 @@ export async function transcribeAudio(
   return res.json();
 }
 
+export async function transcribeLipRead(
+  videoBlob: Blob,
+  filename = 'clip.webm',
+): Promise<{ text: string }> {
+  const formData = new FormData();
+  formData.append('file', videoBlob, filename);
+  const res = await apiFetch(`/v1/speech/lipread`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === 'string' ? body.detail : '';
+    } catch {
+      // Keep the status-only message below when the body is not JSON.
+    }
+    throw new Error(detail || `Lip-read failed: ${res.status}`);
+  }
+  return res.json();
+}
+
 export interface TtsHealth {
   available: boolean;
   backend?: string;
@@ -472,9 +503,24 @@ export interface TtsHealth {
   reason?: string;
 }
 
+export interface TtsEngine {
+  id: string;
+  available: boolean;
+  voices?: string[];
+  /** Display names per voice id, when the engine publishes them. */
+  voice_names?: Record<string, string>;
+}
+
+export async function fetchTtsEngines(): Promise<TtsEngine[]> {
+  const res = await apiFetch(`/v1/speech/tts/engines`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.engines || [];
+}
+
 export async function synthesizeSpeech(
   text: string,
-  opts: { voiceId?: string; speed?: number; language?: string; signal?: AbortSignal } = {},
+  opts: { voiceId?: string; speed?: number; language?: string; engine?: string; allowFallback?: boolean; signal?: AbortSignal } = {},
 ): Promise<Blob> {
   const res = await apiFetch(`/v1/speech/synthesize`, {
     method: 'POST',
@@ -483,6 +529,9 @@ export async function synthesizeSpeech(
       text,
       voice_id: opts.voiceId,
       speed: opts.speed,
+      engine: opts.engine,
+      // false: a failed engine must report its error, not be replaced by another.
+      allow_fallback: opts.allowFallback,
       // The local backend speaks every language with one Supertonic 3 model.
       language: opts.language,
     }),
@@ -529,6 +578,28 @@ export async function translateText(
     throw new Error(detail || `Translation failed: ${res.status}`);
   }
   return res.json();
+}
+
+export type VoiceSignalState = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+/** Mirror the browser's voice state to the server's local signal bus. */
+export async function postVoiceState(state: VoiceSignalState): Promise<void> {
+  const res = await apiFetch(`/v1/speech/state`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state }),
+  });
+  if (!res.ok) throw new Error(`Voice state failed: ${res.status}`);
+}
+
+/** Mirror a listening waveform (amplitudes 0..1) to the signal bus. */
+export async function postVoiceWaveform(samples: number[]): Promise<void> {
+  const res = await apiFetch(`/v1/speech/waveform`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ samples }),
+  });
+  if (!res.ok) throw new Error(`Voice waveform failed: ${res.status}`);
 }
 
 export async function fetchTtsHealth(): Promise<TtsHealth> {
@@ -1297,6 +1368,10 @@ export interface InboxMail {
   reply_state: string;
   unsub_url: string;
   unsub_mailto: string;
+  /** 'unread', or 'read' when the mail was already seen in the mailbox. */
+  state: string;
+  /** Whether the mail carries at least one attachment. */
+  has_attachments: boolean;
 }
 
 export interface InboxAccount {
@@ -1350,6 +1425,8 @@ function mapInbox(data: Record<string, unknown>): InboxSnapshot {
             reply_state: String(mail.reply_state ?? ''),
             unsub_url: String(mail.unsub_url ?? ''),
             unsub_mailto: String(mail.unsub_mailto ?? ''),
+            state: String(mail.state ?? 'unread'),
+            has_attachments: mail.has_attachments === true,
           };
         }),
       };
@@ -1357,14 +1434,29 @@ function mapInbox(data: Record<string, unknown>): InboxSnapshot {
   };
 }
 
-export async function fetchInbox(): Promise<InboxSnapshot> {
-  const res = await apiFetch('/v1/mailbox');
+export interface InboxQuery {
+  /** Free text matched against subject, sender and sender address. */
+  query?: string;
+  /** Also return mail that is no longer unread. */
+  includeRead?: boolean;
+}
+
+export async function fetchInbox(opts: InboxQuery = {}): Promise<InboxSnapshot> {
+  const params = new URLSearchParams();
+  if (opts.query) params.set('q', opts.query);
+  if (opts.includeRead) params.set('include_read', 'true');
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  const res = await apiFetch(`/v1/mailbox${suffix}`);
   if (!res.ok) throw new Error('Kon de inbox niet laden');
   return mapInbox(await res.json());
 }
 
-export async function refreshInbox(): Promise<InboxSnapshot> {
-  const res = await apiFetch('/v1/mailbox/refresh', { method: 'POST' });
+export async function refreshInbox(opts: InboxQuery = {}): Promise<InboxSnapshot> {
+  const params = new URLSearchParams();
+  if (opts.query) params.set('q', opts.query);
+  if (opts.includeRead) params.set('include_read', 'true');
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  const res = await apiFetch(`/v1/mailbox/refresh${suffix}`, { method: 'POST' });
   if (!res.ok) throw new Error('Kon de inbox niet verversen');
   return mapInbox(await res.json());
 }
@@ -1376,6 +1468,7 @@ export interface InboxMessage {
   to: string;
   date: string;
   body: string;
+  body_html?: string;
 }
 
 export async function fetchInboxMessage(
@@ -1434,6 +1527,58 @@ export async function inboxUnsubscribe(
   return data as { ok: boolean; detail?: string; address?: string; mode?: string };
 }
 
+export interface MailAttachment {
+  filename: string;
+  size: number;
+  content_type: string;
+}
+
+export async function fetchMailAttachments(
+  account: string,
+  uid: string,
+): Promise<MailAttachment[]> {
+  const params = new URLSearchParams({ account, uid });
+  const res = await apiFetch(`/v1/mailbox/attachments?${params.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Kon bijlagen niet laden'));
+  const list = Array.isArray(data?.attachments) ? data.attachments : [];
+  return list.map((entry: Record<string, unknown>) => ({
+    filename: String(entry.filename ?? ''),
+    size: Number(entry.size ?? 0),
+    content_type: String(entry.content_type ?? 'application/octet-stream'),
+  }));
+}
+
+export async function inboxReply(
+  account: string,
+  uid: string,
+  body: string,
+  subject = '',
+): Promise<{ ok: boolean; detail?: string }> {
+  const res = await apiFetch('/v1/mailbox/reply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ account, uid, body, subject }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.detail ?? 'Versturen mislukt'));
+  return data as { ok: boolean; detail?: string };
+}
+
+export async function downloadMailAttachment(
+  account: string,
+  uid: string,
+  filename: string,
+): Promise<Blob> {
+  const params = new URLSearchParams({ account, uid, filename });
+  const res = await apiFetch(`/v1/mailbox/attachment?${params.toString()}`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data?.detail ?? 'Kon bijlage niet downloaden'));
+  }
+  return await res.blob();
+}
+
 export async function storeMemory(content: string, metadata?: Record<string, unknown>): Promise<void> {
   const res = await apiFetch(`/v1/memory/store`, {
     method: 'POST',
@@ -1463,6 +1608,12 @@ export async function getMemoryConfig(): Promise<MemoryConfig> {
 // Approvals
 // ---------------------------------------------------------------------------
 
+export interface ApprovalScope {
+  kind: 'once' | 'url' | 'urls' | 'file' | 'folder' | 'folders' | 'tool' | 'all' | string;
+  value?: string;
+  label: string;
+}
+
 export interface PendingApproval {
   id: string;
   action_type: string;
@@ -1473,6 +1624,7 @@ export interface PendingApproval {
   status: string;
   created_at: string;
   expires_at: string;
+  scopes?: ApprovalScope[];
 }
 
 export async function fetchPendingApprovals(): Promise<PendingApproval[]> {
@@ -1482,13 +1634,155 @@ export async function fetchPendingApprovals(): Promise<PendingApproval[]> {
   return data.actions || [];
 }
 
-export async function approveAction(actionId: string): Promise<void> {
-  const res = await apiFetch(`/v1/approvals/${actionId}/approve`, { method: 'POST' });
+export async function approveAction(
+  actionId: string,
+  scope: string = 'once',
+): Promise<{ scope?: string; remembered?: { key: string; label: string } }> {
+  const res = await apiFetch(`/v1/approvals/${actionId}/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope }),
+  });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  return res.json().catch(() => ({}));
 }
 
 export async function denyAction(actionId: string): Promise<void> {
   const res = await apiFetch(`/v1/approvals/${actionId}/deny`, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+}
+
+// ---------------------------------------------------------------------------
+// Home Assistant cameras
+// ---------------------------------------------------------------------------
+
+export interface HACamera {
+  entity_id: string;
+  name: string;
+  state: string;
+  supported_features?: number | null;
+  supported?: boolean;
+}
+
+export interface HAEntity {
+  entity_id: string;
+  name: string;
+  state: string;
+  supported_features?: number | null;
+  supported?: boolean;
+}
+
+export async function fetchHACameras(): Promise<HACamera[]> {
+  const res = await apiFetch(`/v1/home-assistant/cameras`);
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.cameras) ? data.cameras : [];
+}
+
+export async function fetchHACameraSnapshot(entityId: string): Promise<Blob> {
+  const res = await apiFetch(`/v1/home-assistant/camera/${encodeURIComponent(entityId)}/snapshot`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data?.detail ?? `Failed: ${res.status}`));
+  }
+  return await res.blob();
+}
+
+// Generic Home Assistant entity listing (camera, light, media_player, ...).
+export async function fetchHAEntities(domain: string): Promise<HAEntity[]> {
+  const res = await apiFetch(`/v1/home-assistant/entities/${encodeURIComponent(domain)}`);
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.entities) ? data.entities : [];
+}
+
+export async function getHaSelection(domain: string): Promise<string[] | null> {
+  const res = await apiFetch(`/v1/ha-selection/${encodeURIComponent(domain)}`);
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.entity_ids) ? data.entity_ids : null;
+}
+
+export async function setHaSelection(domain: string, entityIds: string[] | null): Promise<void> {
+  const res = await apiFetch(`/v1/ha-selection/${encodeURIComponent(domain)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entity_ids: entityIds }),
+  });
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+}
+
+// ---------------------------------------------------------------------------
+// Combined cameras (HA selection + direct brand cameras)
+// ---------------------------------------------------------------------------
+
+export interface CombinedCamera {
+  id: string;
+  name: string;
+  brand: string;
+  source: 'ha' | 'direct';
+  entity_id?: string;
+  state?: string;
+  url?: string;
+}
+
+export async function fetchCameras(): Promise<CombinedCamera[]> {
+  const res = await apiFetch(`/v1/cameras`);
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.cameras) ? data.cameras : [];
+}
+
+export async function fetchCameraSnapshot(id: string): Promise<Blob> {
+  const res = await apiFetch(`/v1/cameras/${encodeURIComponent(id)}/snapshot`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data?.detail ?? `Failed: ${res.status}`));
+  }
+  return await res.blob();
+}
+
+export async function addCamera(payload: {
+  name: string;
+  brand: string;
+  url: string;
+  username?: string;
+  password?: string;
+  verify_ssl?: boolean;
+}): Promise<CombinedCamera> {
+  const res = await apiFetch(`/v1/cameras`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data?.detail ?? `Failed: ${res.status}`));
+  }
+  return await res.json();
+}
+
+export async function deleteCamera(id: string): Promise<void> {
+  const res = await apiFetch(`/v1/cameras/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data?.detail ?? `Failed: ${res.status}`));
+  }
+}
+
+export async function getHaCameraSelection(): Promise<string[] | null> {
+  const res = await apiFetch(`/v1/cameras/ha-selection`);
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.entity_ids) ? data.entity_ids : data.entity_ids ?? null;
+}
+
+export async function setHaCameraSelection(entityIds: string[] | null): Promise<void> {
+  const res = await apiFetch(`/v1/cameras/ha-selection`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entity_ids: entityIds }),
+  });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
 }
 
@@ -1541,3 +1835,10 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
+
+/** Fetch the current URL/title of the shared headless browser session. */
+export async function fetchBrowserState(): Promise<{ url: string | null; title: string | null }> {
+  const res = await fetch('/v1/browser/state');
+  if (!res.ok) throw new Error(`fetchBrowserState failed: ${res.status}`);
+  return res.json();
+}

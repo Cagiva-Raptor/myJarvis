@@ -1,5 +1,22 @@
 import { create } from 'zustand';
 import { synthesizeSpeech, fetchTtsHealth } from './api';
+import { reportVoiceState } from './voice-signals';
+import { attachVoiceAnalyser } from './voice-level';
+import { applyAudioOutput } from './audio-devices';
+import { useAppStore } from './store';
+
+/**
+ * The voice engine chosen for a reply language. Undefined means the server
+ * default; so does a chosen engine that the user switched off.
+ */
+export function engineForLanguage(language?: string): string | undefined {
+  if (!language) return undefined;
+  const s = useAppStore.getState().settings;
+  const engine = s.voiceEngines?.[language as keyof typeof s.voiceEngines];
+  if (!engine) return undefined;
+  if (s.voiceEnginesEnabled?.[engine] === false) return undefined;
+  return engine;
+}
 
 export type TtsState = 'idle' | 'loading' | 'speaking';
 
@@ -38,9 +55,20 @@ export interface TtsStore {
 // re-rendering every subscriber when an audio element is swapped.
 let audio: HTMLAudioElement | null = null;
 let objectUrl: string | null = null;
+let detachLevel: (() => void) | null = null;
 let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
+
+// The streaming narrator (tts-stream.ts) plays its own audio element and keeps
+// its own queue of sentences. It registers its cancel function here, so one
+// Stop button silences both the one-shot utterance and the rest of a streamed
+// reply -- no later sentence may start after the user pressed stop.
+let extraStop: (() => void) | null = null;
+
+export function registerExtraStop(fn: () => void): void {
+  extraStop = fn;
+}
 
 /** Only a stream ending in the active conversation may trigger autoplay. */
 export function shouldAutoplayFinishedReply(
@@ -78,6 +106,10 @@ export function spokenForm(text: string): string {
 }
 
 function teardown(): void {
+  if (detachLevel) {
+    detachLevel();
+    detachLevel = null;
+  }
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
@@ -97,6 +129,8 @@ function teardown(): void {
     controller.abort();
     controller = null;
   }
+  // Also drop the streaming narrator: its next sentence must not start.
+  extraStop?.();
 }
 
 export const useTtsStore = create<TtsStore>((set, get) => ({
@@ -140,6 +174,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     try {
       const blob = await synthesizeSpeech(trimmed, {
         voiceId: opts?.voiceId || undefined,
+        engine: engineForLanguage(opts?.language),
         language: opts?.language || undefined,
         signal: ac.signal,
       });
@@ -149,11 +184,13 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       objectUrl = url;
       const el = new Audio(url);
       audio = el;
+      detachLevel = attachVoiceAnalyser(el);
 
       el.onended = () => {
         if (mine !== token) return;
         teardown();
         set({ state: 'idle', speakingId: null });
+        reportVoiceState('idle');
       };
       el.onerror = () => {
         if (mine !== token) return;
@@ -161,8 +198,12 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
         set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
       };
 
+      await applyAudioOutput(el);
       await el.play();
-      if (mine === token) set({ state: 'speaking', speakingId: id });
+      if (mine === token) {
+        set({ state: 'speaking', speakingId: id });
+        reportVoiceState('speaking');
+      }
     } catch (err) {
       if (mine !== token) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -180,6 +221,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     token += 1;
     teardown();
     set({ state: 'idle', speakingId: null, error: null, errorId: null });
+    reportVoiceState('idle');
   },
 }));
 

@@ -187,6 +187,14 @@ class KnowledgeSearchTool(BaseTool):
             result_author = meta.get("author", "")
             url = meta.get("url", "")
 
+            # Surface IMAP uid/account metadata so callers can act on the
+            # underlying message (mark read / archive / trash) instead of
+            # having to guess identifiers.
+            uid = meta.get("imap_uid", "")
+            account = meta.get("account", "") or meta.get("source_id", "")
+            if not account:
+                account = src_label
+
             # Build header line
             header_parts: list[str] = []
             if src_label:
@@ -200,6 +208,13 @@ class KnowledgeSearchTool(BaseTool):
 
             header = " ".join(header_parts) if header_parts else "(unknown source)"
             lines.append(f"**Result {i}:** {header}")
+            if uid or account:
+                id_parts = []
+                if uid:
+                    id_parts.append(f"uid={uid}")
+                if account:
+                    id_parts.append(f"account={account}")
+                lines.append("  " + " ".join(id_parts))
             lines.append(result.content)
             lines.append("")
 

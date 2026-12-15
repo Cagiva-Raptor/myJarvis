@@ -167,6 +167,7 @@ class OrchestratorAgent(ToolUsingAgent):
 
         all_tool_results: list[ToolResult] = []
         turns = 0
+        promise_content = ""
 
         for _turn in range(self._max_turns):
             turns += 1
@@ -179,17 +180,64 @@ class OrchestratorAgent(ToolUsingAgent):
 
             parsed = self._parse_structured_response(content)
 
-            # FINAL_ANSWER -> done
+            # FINAL_ANSWER -> done (unless it is just the pre-tool promise)
             if parsed["final_answer"]:
+                final_answer = parsed["final_answer"]
+                promise_only = bool(all_tool_results) and (
+                    not final_answer.strip()
+                    or final_answer.strip() == promise_content.strip()
+                    or any(
+                        phrase in final_answer.lower()
+                        for phrase in (
+                            "zoek nu",
+                            "ik ga",
+                            "ik zal",
+                            "even kijken",
+                            "opzoeken",
+                            "i'll look",
+                            "i will look",
+                            "let me check",
+                        )
+                    )
+                )
+                if promise_only:
+                    messages.append(
+                        Message(role=Role.ASSISTANT, content=content)
+                    )
+                    messages.append(
+                        Message(
+                            role=Role.USER,
+                            content=(
+                                "Now provide your final answer to the user, "
+                                "synthesising the tool results above."
+                            ),
+                        )
+                    )
+                    synth = self._generate(messages)
+                    final_answer = self._strip_think_tags(
+                        synth.get("content", "")
+                    )
+                    if not final_answer.strip() and all_tool_results:
+                        lines = ["I could not complete the lookup. Tool results:"]
+                        for tr in all_tool_results:
+                            status = "ok" if tr.success else "failed"
+                            lines.append(
+                                f"- {tr.tool_name}: {status} — {str(tr.content)[:200]}"
+                            )
+                        final_answer = "\n".join(lines)
+                    elif not final_answer.strip():
+                        final_answer = "I could not generate a response. Please try again."
                 self._emit_turn_end(turns=turns)
                 return AgentResult(
-                    content=parsed["final_answer"],
+                    content=final_answer,
                     tool_results=all_tool_results,
                     turns=turns,
                 )
 
             # TOOL -> execute
             if parsed["tool"]:
+                if not promise_content:
+                    promise_content = content
                 messages.append(Message(role=Role.ASSISTANT, content=content))
 
                 tool_call = ToolCall(
@@ -218,6 +266,16 @@ class OrchestratorAgent(ToolUsingAgent):
                 continue
 
             # Neither -> treat content as final answer
+            if not content.strip() and all_tool_results:
+                lines = ["I could not complete the lookup. Tool results:"]
+                for tr in all_tool_results:
+                    status = "ok" if tr.success else "failed"
+                    lines.append(
+                        f"- {tr.tool_name}: {status} — {str(tr.content)[:200]}"
+                    )
+                content = "\n".join(lines)
+            elif not content.strip():
+                content = "I could not generate a response. Please try again."
             self._emit_turn_end(turns=turns)
             return AgentResult(
                 content=content,
@@ -364,6 +422,7 @@ class OrchestratorAgent(ToolUsingAgent):
         turns = 0
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        promise_content = ""
 
         for _turn in range(self._max_turns):
             turns += 1
@@ -386,10 +445,68 @@ class OrchestratorAgent(ToolUsingAgent):
             content = result.get("content", "")
             raw_tool_calls = result.get("tool_calls", [])
 
+            # Remember the pre-tool promise so we can detect when the model
+            # repeats it instead of synthesising a final answer.
+            if raw_tool_calls and not promise_content:
+                promise_content = content
+
             # No tool calls -> check continuation, then final answer
             if not raw_tool_calls:
                 content = self._check_continuation(result, messages)
                 content = self._strip_think_tags(content)
+
+                # Detect a "promise-only" answer: the model repeats its
+                # pre-tool promise (or gives a trivially short one) instead
+                # of synthesising the tool results. Force one final,
+                # tool-free synthesis pass.
+                promise_only = bool(all_tool_results) and (
+                    not content.strip()
+                    or content.strip() == promise_content.strip()
+                    or any(
+                        phrase in content.lower()
+                        for phrase in (
+                            "zoek nu",
+                            "ik ga",
+                            "ik zal",
+                            "even kijken",
+                            "opzoeken",
+                            "i'll look",
+                            "i will look",
+                            "let me check",
+                        )
+                    )
+                )
+                if promise_only:
+                    messages.append(
+                        Message(role=Role.ASSISTANT, content=content or promise_content)
+                    )
+                    messages.append(
+                        Message(
+                            role=Role.USER,
+                            content=(
+                                "Now provide your final answer to the user, "
+                                "synthesising the tool results above. Do not "
+                                "promise further lookups."
+                            ),
+                        )
+                    )
+                    synth = self._generate(messages)
+                    content = self._strip_think_tags(
+                        synth.get("content", "")
+                    )
+
+                if not content.strip() and all_tool_results:
+                    # The model returned nothing usable; report what the
+                    # tools actually did so the user is not left waiting.
+                    lines = ["I could not complete the lookup. Tool results:"]
+                    for tr in all_tool_results:
+                        status = "ok" if tr.success else "failed"
+                        lines.append(
+                            f"- {tr.tool_name}: {status} — {str(tr.content)[:200]}"
+                        )
+                    content = "\n".join(lines)
+                elif not content.strip():
+                    content = "I could not generate a response. Please try again."
                 self._emit_turn_end(turns=turns, content_length=len(content))
                 return AgentResult(
                     content=content,
@@ -527,6 +644,16 @@ class OrchestratorAgent(ToolUsingAgent):
 
         # Max turns exceeded
         final_content = self._strip_think_tags(content) if content else ""
+        if not final_content.strip() and all_tool_results:
+            lines = ["I could not complete the lookup within the turn limit. Tool results:"]
+            for tr in all_tool_results:
+                status = "ok" if tr.success else "failed"
+                lines.append(
+                    f"- {tr.tool_name}: {status} — {str(tr.content)[:200]}"
+                )
+            final_content = "\n".join(lines)
+        elif not final_content.strip():
+            final_content = "Maximum turns reached without a final answer."
         self._emit_turn_end(turns=turns, max_turns_exceeded=True)
         return AgentResult(
             content=final_content or "Maximum turns reached without a final answer.",

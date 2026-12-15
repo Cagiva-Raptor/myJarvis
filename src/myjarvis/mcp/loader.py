@@ -90,7 +90,9 @@ def load_mcp_tools_from_config(
             args = cfg.get("args", [])
 
             if url:
-                transport = StreamableHTTPTransport(url=url, token=token)
+                transport = StreamableHTTPTransport(
+                url=url, token=token, verify=bool(cfg.get("verify", True))
+            )
             elif command:
                 transport = StdioTransport(command=[command] + args)
             else:
@@ -148,3 +150,155 @@ def load_mcp_tools_from_config(
             continue
 
     return tools, clients
+
+
+def load_home_assistant_mcp_tools() -> tuple[list, list]:
+    """Discover Home Assistant MCP tools from the credential store.
+
+    Returns ``(tools, clients)``. Empty when HA is not configured. Mirrors
+    the Home Assistant branch of ``_get_mcp_tools_locked`` so the main
+    agent (and channels) get the same tool set as managed agents.
+    """
+    try:
+        from myjarvis.core.credentials import get_tool_credential
+    except Exception:
+        return [], []
+
+    ha_url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    ha_token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    ha_verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    ha_verify = (
+        str(ha_verify_raw).strip().lower() not in ("false", "0", "no", "off")
+        if ha_verify_raw is not None
+        else True
+    )
+    if not (ha_url and ha_token):
+        return [], []
+
+    try:
+        from myjarvis.mcp.client import MCPClient
+        from myjarvis.mcp.transport import StreamableHTTPTransport
+        from myjarvis.tools.mcp_adapter import MCPToolProvider
+    except Exception:
+        return [], []
+
+    url = f"{str(ha_url).rstrip('/')}/api/mcp"
+    transport = StreamableHTTPTransport(url=url, token=ha_token, verify=bool(ha_verify))
+    client = MCPClient(transport)
+    try:
+        client.initialize()
+    except Exception:
+        try:
+            client.close()
+        except Exception:
+            pass
+        return [], []
+
+    try:
+        provider = MCPToolProvider(client)
+        discovered = provider.discover()
+    except Exception:
+        try:
+            client.close()
+        except Exception:
+            pass
+        return [], []
+
+    return list(discovered), [client]
+
+
+def load_home_assistant_meta_tool():
+    """Return a single meta-tool wrapping all Home Assistant MCP tools.
+
+    The Copilot/OpenAI API rejects requests with more than ~128 tool
+    definitions, so passing 109 individual HA tools alongside the config
+    tools overflows the limit. This meta-tool exposes all HA tools through
+    one function call, keeping the tool count low while preserving access.
+    Returns None when HA is not configured.
+    """
+    tools, clients = load_home_assistant_mcp_tools()
+    if not tools:
+        return None, [], []
+
+    try:
+        from myjarvis.tools._stubs import BaseTool, ToolSpec, ToolResult
+    except Exception:
+        return None, tools, clients
+
+    by_name = {t.spec.name: t for t in tools}
+    names = sorted(by_name.keys())
+
+    # Compact per-tool parameter hint for the description.
+    hints = []
+    for name in names:
+        t = by_name[name]
+        params = t.spec.parameters or {}
+        props = params.get("properties", {}) if isinstance(params, dict) else {}
+        param_list = ", ".join(props.keys())
+        hints.append(f"{name}({param_list})")
+    desc = (
+        "Call a Home Assistant tool. Pass tool_name and arguments. "
+        "Available tools: " + "; ".join(hints)
+    )
+    # Keep description reasonable in size.
+    if len(desc) > 8000:
+        desc = (
+            "Call a Home Assistant tool. Pass tool_name and arguments. "
+            "Available tools: " + ", ".join(names)
+        )
+
+    class _HAMetaTool(BaseTool):
+        tool_id = "home_assistant"
+        is_local = False
+
+        @property
+        def spec(self):
+            return ToolSpec(
+                name="home_assistant",
+                description=desc,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "tool_name": {
+                            "type": "string",
+                            "enum": names,
+                            "description": "Name of the Home Assistant tool to call.",
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": "Arguments for the tool.",
+                            "default": {},
+                        },
+                    },
+                    "required": ["tool_name"],
+                },
+            )
+
+        def execute(self, **params):
+            tool_name = params.get("tool_name")
+            arguments = params.get("arguments") or {}
+            if tool_name not in by_name:
+                return ToolResult(
+                    tool_name="home_assistant",
+                    content=f"Unknown Home Assistant tool: {tool_name}",
+                    success=False,
+                )
+            try:
+                result = by_name[tool_name].execute(**arguments)
+                # Normalise to ToolResult if the underlying returns something else.
+                if isinstance(result, ToolResult):
+                    result.tool_name = "home_assistant"
+                    return result
+                return ToolResult(
+                    tool_name="home_assistant",
+                    content=str(result),
+                    success=True,
+                )
+            except Exception as exc:
+                return ToolResult(
+                    tool_name="home_assistant",
+                    content=f"Error calling {tool_name}: {exc}",
+                    success=False,
+                )
+
+    return _HAMetaTool(), tools, clients

@@ -7,7 +7,7 @@ import type { ChatMessage } from '../types';
  * in working memory instead of scrolling back through the transcript.
  */
 
-export type ContextKind = 'file' | 'email' | 'concept';
+export type ContextKind = 'file' | 'email' | 'event' | 'concept';
 
 export interface ContextSnippet {
   messageId: string;
@@ -43,8 +43,38 @@ export interface ContextGraph {
 export const EMPTY_GRAPH: ContextGraph = {
   nodes: [],
   links: [],
-  counts: { file: 0, email: 0, concept: 0 },
+  counts: { file: 0, email: 0, event: 0, concept: 0 },
 };
+
+// Calendar answers arrive as readable blocks: a title line, then "Date:",
+// "Calendar:" and sometimes "Location:". These helpers turn such blocks into
+// event nodes so an agenda answer also shows up in the Context Field.
+const EVENT_DATE_RE = /^\s*(?:date|datum)\s*:/i;
+const EVENT_FIELD_RE = /^\s*(?:date|datum|calendar|agenda|location|locatie|plaats|tijd|time)\s*:/i;
+
+function eventTitle(lines: string[], dateIndex: number): string {
+  for (let i = dateIndex - 1; i >= 0 && i >= dateIndex - 4; i -= 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (EVENT_FIELD_RE.test(line)) continue;
+    return line.replace(/^[\s\-\*•·>]+/, '').replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]+/u, '').trim();
+  }
+  return '';
+}
+
+function findEvents(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!EVENT_DATE_RE.test(lines[i])) continue;
+    const title = eventTitle(lines, i);
+    if (title && title.length <= 90 && !isFileToken(title) && !EMAIL_RE.test(title)) {
+      out.push(title);
+    }
+    EMAIL_RE.lastIndex = 0;
+  }
+  return out;
+}
 
 const STRONG_FILE_EXTENSIONS = new Set([
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'tsv', 'rtf',
@@ -382,6 +412,7 @@ export function buildContextGraph(messages: ChatMessage[]): ContextGraph {
 
   const fileForms = new Map<string, { count: number; display: string }>();
   const emailForms = new Map<string, number>();
+  const eventForms = new Map<string, { count: number; display: string }>();
   const conceptMap = new Map<
     string,
     { count: number; userCount: number; forms: Map<string, number> }
@@ -398,6 +429,12 @@ export function buildContextGraph(messages: ChatMessage[]): ContextGraph {
     for (const email of findEmails(mention.text)) {
       const key = normalizeId(email);
       emailForms.set(key, (emailForms.get(key) ?? 0) + 1);
+    }
+    for (const title of findEvents(mention.text)) {
+      const key = normalizeId(title);
+      const entry = eventForms.get(key);
+      if (entry) entry.count += 1;
+      else eventForms.set(key, { count: 1, display: title });
     }
     const images = messages.find((m) => m.id === mention.messageId)?.images;
     if (images && images.length > 0) photoMentions.push(mention);
@@ -422,6 +459,11 @@ export function buildContextGraph(messages: ChatMessage[]): ContextGraph {
   for (const [key, count] of emailForms) {
     const node = createNode('email', key, key, mentions, key);
     node.count = count;
+    nodes.push(node);
+  }
+  for (const [key, entry] of eventForms) {
+    const node = createNode('event', key, entry.display, mentions, entry.display);
+    node.count = entry.count;
     nodes.push(node);
   }
   if (photoMentions.length > 0) {
@@ -450,7 +492,7 @@ export function buildContextGraph(messages: ChatMessage[]): ContextGraph {
   }
 
   nodes.sort((a, b) => {
-    const order: Record<ContextKind, number> = { file: 0, email: 1, concept: 2 };
+    const order: Record<ContextKind, number> = { file: 0, email: 1, event: 2, concept: 3 };
     return order[a.kind] - order[b.kind] || b.count - a.count || a.label.localeCompare(b.label);
   });
 
@@ -490,6 +532,7 @@ export function buildContextGraph(messages: ChatMessage[]): ContextGraph {
     counts: {
       file: nodes.filter((n) => n.kind === 'file').length,
       email: nodes.filter((n) => n.kind === 'email').length,
+      event: nodes.filter((n) => n.kind === 'event').length,
       concept: nodes.filter((n) => n.kind === 'concept').length,
     },
   };

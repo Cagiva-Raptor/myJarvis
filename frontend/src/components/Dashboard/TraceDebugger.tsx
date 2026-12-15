@@ -45,7 +45,7 @@ function StepBadge({ type }: { type: string }) {
 }
 
 function TraceCard({ trace, isActive, onClick }: { trace: TraceSummary; isActive: boolean; onClick: () => void }) {
-  const totalMs = trace.steps.reduce((sum, s) => sum + s.duration_ms, 0);
+  const totalMs = trace.steps.reduce((sum, s) => sum + (s.duration_ms || 0), 0);
 
   return (
     <button
@@ -74,7 +74,7 @@ function TraceCard({ trace, isActive, onClick }: { trace: TraceSummary; isActive
 
 function StepDetail({ step, index }: { step: TraceStep; index: number }) {
   const [expanded, setExpanded] = useState(false);
-  const dataEntries = Object.entries(step.data).filter(([_, v]) => v != null);
+  const dataEntries = Object.entries(step.data || {}).filter(([_, v]) => v != null);
 
   return (
     <div
@@ -96,7 +96,7 @@ function StepDetail({ step, index }: { step: TraceStep; index: number }) {
         <span className="flex-1" />
         <span className="text-xs font-mono flex items-center gap-1" style={{ color: 'var(--color-text-tertiary)' }}>
           <Clock size={10} />
-          {step.duration_ms.toFixed(0)}ms
+          {(step.duration_ms || 0).toFixed(0)}ms
         </span>
       </button>
       {expanded && dataEntries.length > 0 && (
@@ -128,7 +128,7 @@ export function TraceDebugger() {
       const res = await fetch(`${base}/v1/traces?limit=50`);
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setTraces(data.traces || []);
+      setTraces((data.traces || []).map((t: any) => ({ ...t, steps: t.steps || [] })));
       setError(null);
     } catch {
       setError('Cannot load traces');
@@ -187,7 +187,7 @@ export function TraceDebugger() {
                 <div className="text-sm font-medium mb-2" style={{ color: 'var(--color-text)' }}>
                   {selected.query}
                 </div>
-                {selected.steps.map((step, i) => (
+                {(selected.steps || []).map((step, i) => (
                   <StepDetail key={i} step={step} index={i} />
                 ))}
               </div>

@@ -134,7 +134,12 @@ class TestSpeechHeaders:
         assert "microphone=(self)" in policy
         assert "microphone=()" not in policy
 
-    def test_camera_and_geolocation_stay_blocked(self):
+    def test_camera_allowed_for_same_origin(self):
+        """The hand-control overlay asks for the camera from this origin."""
         policy = SECURITY_HEADERS["Permissions-Policy"]
-        assert "camera=()" in policy
+        assert "camera=(self)" in policy
+        assert "camera=()" not in policy
+
+    def test_geolocation_stays_blocked(self):
+        policy = SECURITY_HEADERS["Permissions-Policy"]
         assert "geolocation=()" in policy

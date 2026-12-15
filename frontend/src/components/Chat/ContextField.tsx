@@ -7,6 +7,7 @@ import {
 } from 'react';
 import {
   Activity,
+  CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
   Mail,
   Maximize2,
   Minimize2,
+  Send,
   Sparkles,
   Square,
   Trash2,
@@ -47,10 +49,12 @@ const KIND_META: Record<
 > = {
   file: { label: 'Files', short: 'FILE', color: 'var(--color-accent-amber)', icon: FileText },
   email: { label: 'Email', short: 'MAIL', color: 'var(--color-accent-purple)', icon: Mail },
+  event: { label: 'Events', short: 'EVENT', color: 'var(--color-success)', icon: CalendarDays },
   concept: { label: 'Concepts', short: 'CONCEPT', color: 'var(--color-accent)', icon: Sparkles },
 };
 
-const MAX_PER_KIND: Record<ContextKind, number> = { file: 5, email: 4, concept: 6 };
+const MAX_PER_KIND: Record<ContextKind, number> = { file: 5, email: 4, event: 3, concept: 6 };
+const KINDS: ContextKind[] = ['file', 'email', 'event', 'concept'];
 
 const OPEN_KEY = 'myjarvis-context-field-open';
 const WIDTH_KEY = 'myjarvis-context-field-width';
@@ -61,9 +65,22 @@ const WIDTH_KEY = 'myjarvis-context-field-width';
 const DEFAULT_EXPANDED_PCT = 0.9;
 const MIN_EXPANDED_PCT = 0.4;
 const MAX_EXPANDED_PCT = 1;
+// A strip of the HUD stays visible on the left, even at full width. Without
+// it the header text sits behind the panel and cannot be read.
+const HUD_STRIP_PX = 240;
+// The expanded panel starts below the top bar instead of covering it, so the
+// camera and approval buttons stay reachable. HudHeader publishes its height
+// in this CSS variable.
+const HUD_HEADER_HEIGHT = 'var(--hud-header-height, 0px)';
+
+function maxPct(): number {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+  if (!vw) return MAX_EXPANDED_PCT;
+  return Math.max(MIN_EXPANDED_PCT, Math.min(MAX_EXPANDED_PCT, (vw - HUD_STRIP_PX) / vw));
+}
 
 function clampPct(value: number): number {
-  return Math.min(MAX_EXPANDED_PCT, Math.max(MIN_EXPANDED_PCT, value));
+  return Math.min(maxPct(), Math.max(MIN_EXPANDED_PCT, value));
 }
 
 function persistWidth(pct: number): void {
@@ -81,18 +98,21 @@ function readExpandedWidth(): number {
   } catch {
     // Fall through to the default.
   }
-  return DEFAULT_EXPANDED_PCT;
+  // The default follows the same limit: a strip of the HUD stays free, so the
+  // orb has room next to the panel.
+  return clampPct(DEFAULT_EXPANDED_PCT);
 }
 
 const VIEW_W = 340;
 const VIEW_H = 350;
 const CX = 178;
 const CY = 168;
-const BASE_ANGLE: Record<ContextKind, number> = { file: -132, email: -44, concept: 96 };
+const BASE_ANGLE: Record<ContextKind, number> = { file: -132, email: -44, event: 28, concept: 140 };
 const ANGLE_STEP = 17;
 const OVERFLOW_POS: Record<ContextKind, { x: number; y: number; anchor: 'start' | 'middle' | 'end' }> = {
   file: { x: 18, y: 24, anchor: 'start' },
   email: { x: VIEW_W - 18, y: 24, anchor: 'end' },
+  event: { x: VIEW_W - 18, y: 48, anchor: 'end' },
   concept: { x: VIEW_W / 2, y: VIEW_H - 12, anchor: 'middle' },
 };
 
@@ -123,7 +143,7 @@ function placeNodes(nodes: ContextNode[]): {
   const placed: PlacedNode[] = [];
   const overflow: PlacedOverflow[] = [];
 
-  for (const kind of ['file', 'email', 'concept'] as ContextKind[]) {
+  for (const kind of KINDS) {
     const all = nodes.filter((n) => n.kind === kind);
     const shown = all.slice(0, MAX_PER_KIND[kind]);
     const hidden = all.length - shown.length;
@@ -220,10 +240,15 @@ export function ContextField() {
   });
   const [hiddenKinds, setHiddenKinds] = useState<Set<ContextKind>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [askText, setAskText] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [expandedWidth, setExpandedWidth] = useState(readExpandedWidth);
+  // Expanded state lives in the store: the HUD header shifts left while the
+  // panel covers the chat, so both components must see the same width.
+  const expanded = useAppStore((s) => s.contextFieldExpanded);
+  const setExpanded = useAppStore((s) => s.setContextFieldExpanded);
+  const expandedWidth = useAppStore((s) => s.contextFieldWidth);
+  const setExpandedWidth = useAppStore((s) => s.setContextFieldWidth);
   // Readability of the detail pane is a user setting: every label, snippet and
   // mail body in the rail scales with it.
   const detailTextScale = useAppStore((s) => s.settings.contextFieldTextScale ?? 1.75);
@@ -263,6 +288,34 @@ export function ContextField() {
   const [mailActionNotice, setMailActionNotice] = useState<
     Record<string, { text: string; ok: boolean }>
   >({});
+
+  // A question from the panel goes to the composer as a sent message. The
+  // panel collapses first: an expanded panel covers the answer.
+  const ask = (prompt: string) => {
+    const text = prompt.trim();
+    if (!text) return;
+    setExpanded(false);
+    window.dispatchEvent(new CustomEvent('myjarvis-quick-send', { detail: text }));
+  };
+
+  const submitAsk = () => {
+    const text = askText.trim();
+    if (text) {
+      setAskText('');
+      ask(text);
+      return;
+    }
+    if (selected) {
+      ask(`Tell me what "${selected.label}" is about and how it relates to this conversation.`);
+    }
+  };
+
+  const summarizeFile = (label: string) => {
+    ask(
+      `Summarize the file "${label}". Give me a short summary of what it contains and the key points. ` +
+        'If it is an email attachment, find that mail first and read the file with email_read_attachment.',
+    );
+  };
 
   const runMailAction = async (docId: string, action: 'read' | 'trash') => {
     setMailActionBusy(docId);
@@ -310,7 +363,19 @@ export function ContextField() {
       window.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [expanded]);
+  }, [expanded, setExpanded]);
+
+  // Restore the width the user picked in this browser.
+  useEffect(() => {
+    setExpandedWidth(readExpandedWidth());
+  }, [setExpandedWidth]);
+
+  // A smaller window must not push the panel over the HUD strip.
+  useEffect(() => {
+    const onResize = () => setExpandedWidth(clampPct(expandedWidth));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [expandedWidth, setExpandedWidth]);
 
   const beginResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -337,16 +402,14 @@ export function ContextField() {
   };
 
   const nudgeWidth = (delta: number) => {
-    setExpandedWidth((prev) => {
-      const next = clampPct(prev + delta);
-      persistWidth(next);
-      return next;
-    });
+    const next = clampPct(expandedWidth + delta);
+    setExpandedWidth(next);
+    persistWidth(next);
   };
 
   const graph = useStreamingGraph(messages, isStreaming);
   const activeKinds = useMemo(
-    () => new Set((['file', 'email', 'concept'] as ContextKind[]).filter((k) => !hiddenKinds.has(k))),
+    () => new Set(KINDS.filter((k) => !hiddenKinds.has(k))),
     [hiddenKinds],
   );
   const visibleNodes = useMemo(
@@ -485,6 +548,7 @@ export function ContextField() {
   if (!open) {
     return (
       <aside
+        data-hud-inset="context-field"
         className="hidden xl:flex shrink-0 flex-col items-center gap-3 py-4"
         style={{
           width: 44,
@@ -538,21 +602,24 @@ export function ContextField() {
     <>
       {expanded && (
         <div
-          className="hidden xl:block fixed inset-0 z-40"
+          className="hidden xl:block fixed inset-x-0 bottom-0 z-40"
           aria-hidden="true"
           onClick={() => setExpanded(false)}
           style={{
+            top: HUD_HEADER_HEIGHT,
             background: 'color-mix(in srgb, var(--color-bg) 62%, transparent)',
           }}
         />
       )}
       <aside
+        data-hud-inset="context-field"
         className={
           expanded
-            ? 'hidden xl:flex fixed top-0 right-0 bottom-0 z-50 flex-col min-h-0'
+            ? 'hidden xl:flex fixed right-0 bottom-0 z-50 flex-col min-h-0'
             : 'hidden xl:flex shrink-0 flex-col min-h-0'
         }
         style={{
+          top: expanded ? HUD_HEADER_HEIGHT : undefined,
           width: expanded ? `${expandedWidth * 100}vw` : 348,
           borderLeft: '1px solid var(--color-border)',
           // No backdrop blur: the panel is opaque enough on its own and the
@@ -570,7 +637,7 @@ export function ContextField() {
             aria-orientation="vertical"
             aria-label="Resize Context Field"
             aria-valuemin={Math.round(MIN_EXPANDED_PCT * 100)}
-            aria-valuemax={Math.round(MAX_EXPANDED_PCT * 100)}
+            aria-valuemax={Math.round(maxPct() * 100)}
             aria-valuenow={Math.round(expandedWidth * 100)}
             tabIndex={0}
             title="Drag to resize · double-click for 90%"
@@ -656,7 +723,7 @@ export function ContextField() {
         </div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => setExpanded(!expanded)}
           title={expanded ? 'Shrink Context Field' : 'Expand Context Field'}
           aria-label={expanded ? 'Shrink Context Field' : 'Expand Context Field'}
           aria-pressed={expanded}
@@ -679,6 +746,58 @@ export function ContextField() {
         >
           <ChevronRight size={14} />
         </button>
+      </div>
+
+      {/* Ask bar: a place to type while the panel is open */}
+      <div className="shrink-0 px-3 pb-2">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitAsk();
+          }}
+          className="flex items-center gap-1.5"
+          style={{
+            background: 'color-mix(in srgb, var(--color-bg) 70%, transparent)',
+            border: '1px solid var(--color-border)',
+            borderRadius: 2,
+            padding: '3px 4px 3px 7px',
+          }}
+        >
+          <input
+            value={askText}
+            onChange={(event) => setAskText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setAskText('');
+              }
+            }}
+            placeholder={
+              selected ? `Ask about ${selected.label}…` : 'Ask Jarvis about this context…'
+            }
+            aria-label="Ask Jarvis about this context"
+            className="flex-1 min-w-0 bg-transparent outline-none"
+            style={{
+              fontFamily: 'var(--font-hud)',
+              fontSize: detailFont(10),
+              color: 'var(--color-text)',
+            }}
+          />
+          <button
+            type="submit"
+            title="Send to Jarvis"
+            aria-label="Send to Jarvis"
+            className="cursor-pointer p-1"
+            style={{
+              color: askText.trim() || selected ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
+              background: 'transparent',
+              border: 'none',
+              flexShrink: 0,
+            }}
+          >
+            <Send size={12} />
+          </button>
+        </form>
       </div>
 
       {/* Body: map next to (or above) the details rail */}
@@ -714,7 +833,7 @@ export function ContextField() {
                 NO CONTEXT YET
                 <br />
                 <span style={{ letterSpacing: '0.04em', opacity: 0.8 }}>
-                  Mention a file, an email address or a topic — it turns up here.
+                  Mention a file, a mail, a calendar event or a topic — it turns up here.
                 </span>
               </div>
             </div>
@@ -724,7 +843,7 @@ export function ContextField() {
               viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
               width="100%"
               role="img"
-              aria-label={`Context map with ${graph.counts.file} files, ${graph.counts.email} email addresses and ${graph.counts.concept} concepts`}
+              aria-label={`Context map with ${graph.counts.file} files, ${graph.counts.email} email addresses, ${graph.counts.event} events and ${graph.counts.concept} concepts`}
               style={{ display: 'block', height: expanded ? '100%' : undefined }}
             >
               <defs>
@@ -1011,7 +1130,7 @@ export function ContextField() {
       >
       {/* Filters */}
       <div className="flex items-center gap-1.5 px-3 pt-2.5 shrink-0">
-        {(['file', 'email', 'concept'] as ContextKind[]).map((kind) => {
+        {KINDS.map((kind) => {
           const meta = KIND_META[kind];
           const active = activeKinds.has(kind);
           const count = graph.counts[kind];
@@ -1382,6 +1501,25 @@ export function ContextField() {
               </div>
             )}
 
+            {selected.kind === 'file' && (
+              <button
+                type="button"
+                onClick={() => summarizeFile(selected.label)}
+                className="mt-2 w-full cursor-pointer py-1.5 flex items-center justify-center gap-1.5"
+                style={{
+                  fontFamily: 'var(--font-hud)',
+                  fontSize: detailFont(8),
+                  letterSpacing: '0.18em',
+                  color: 'var(--color-accent)',
+                  background: 'color-mix(in srgb, var(--color-accent) 8%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--color-accent) 45%, transparent)',
+                  borderRadius: 2,
+                }}
+              >
+                <Sparkles size={10} />
+                SUMMARIZE FILE
+              </button>
+            )}
             <button
               type="button"
               onClick={() => jumpToMessage(selected.messageIds[0])}
@@ -1397,6 +1535,26 @@ export function ContextField() {
               }}
             >
               LOCATE IN TRANSCRIPT
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                ask(
+                  `Tell me what "${selected.label}" is about and how it relates to this conversation.`,
+                )
+              }
+              className="mt-2 w-full cursor-pointer py-1.5"
+              style={{
+                fontFamily: 'var(--font-hud)',
+                fontSize: detailFont(8),
+                letterSpacing: '0.18em',
+                color: 'var(--color-text-secondary)',
+                background: 'transparent',
+                border: '1px solid color-mix(in srgb, var(--color-accent) 25%, transparent)',
+                borderRadius: 2,
+              }}
+            >
+              ASK ABOUT THIS
             </button>
           </div>
         ) : graph.nodes.length > 0 ? (
@@ -1484,7 +1642,7 @@ export function ContextField() {
               color: 'var(--color-text-tertiary)',
             }}
           >
-            Files, email addresses and recurring topics are mapped automatically as you talk.
+            Files, email addresses, calendar events and recurring topics are mapped automatically as you talk.
           </div>
         )}
       </div>

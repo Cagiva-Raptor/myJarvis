@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -17,7 +18,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,14 @@ class AgentMessageRequest(BaseModel):
     message: str
 
 
+class VoiceStateRequest(BaseModel):
+    state: str
+
+
+class VoiceWaveformRequest(BaseModel):
+    samples: List[float] = Field(default_factory=list)
+
+
 class SpeechSynthesizeRequest(BaseModel):
     text: str
     voice_id: Optional[str] = None
@@ -42,6 +51,13 @@ class SpeechSynthesizeRequest(BaseModel):
     # which speaks every supported language with one model. Optional for
     # older clients.
     language: Optional[str] = None
+    # Optional engine key ("libra", "pocket_tts", ...). Falls back to the
+    # configured default when the engine is unknown or unavailable.
+    engine: Optional[str] = None
+    # When the chosen engine fails mid-flight, retry on the configured default
+    # so a reply is still spoken. The Settings voice preview turns this off:
+    # there a failure must stay visible instead of hiding behind another voice.
+    allow_fallback: bool = True
 
 
 class TranslateRequest(BaseModel):
@@ -431,6 +447,20 @@ def _serialise_trace(trace) -> dict:
         st = step.get("step_type")
         if hasattr(st, "value"):
             step["step_type"] = st.value
+        # Frontend-friendly aliases: the dashboard expects duration_ms and a
+        # single `data` object per step, while the trace store keeps the raw
+        # duration_seconds/input/output/metadata fields.
+        try:
+            dur = float(step.get("duration_seconds") or 0.0)
+        except (TypeError, ValueError):
+            dur = 0.0
+        step["duration_ms"] = round(dur * 1000)
+        data: dict = {}
+        for src in ("input", "output", "metadata"):
+            val = step.get(src)
+            if isinstance(val, dict):
+                data.update(val)
+        step["data"] = data
     return d
 
 
@@ -1041,6 +1071,32 @@ async def transcribe_speech(request: Request):
     }
 
 
+@speech_router.post("/lipread")
+async def lipread_speech(request: Request):
+    """Transcribe silent speech from a short video clip (lip-reading)."""
+    form = await request.form()
+    video_file = form.get("file")
+    if video_file is None:
+        raise HTTPException(status_code=400, detail="Missing 'file' field")
+
+    video_bytes = await video_file.read()
+    filename = getattr(video_file, "filename", "clip.webm")
+    ext = "." + (filename.rsplit(".", 1)[-1] if "." in filename else "webm")
+
+    try:
+        from myjarvis.speech.lipread import transcribe_bytes
+
+        text = await asyncio.to_thread(transcribe_bytes, video_bytes, ext)
+    except Exception as exc:
+        logger.exception("Lip-read transcription failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Lip-read transcription failed: {exc}",
+        ) from exc
+
+    return {"text": text}
+
+
 @speech_router.get("/health")
 async def speech_health(request: Request):
     """Check if a speech backend is available."""
@@ -1138,6 +1194,67 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
     return voice_id, speed
 
 
+_ENGINE_KEYS = ("local", "openai_tts", "cartesia", "libra", "pocket_tts", "piper")
+_engine_cache: dict[str, object] = {}
+_engine_lock = threading.Lock()
+
+
+def _engine_backend(key: str):
+    """Return a healthy backend for *key*, cached per engine, or None."""
+    if key not in _ENGINE_KEYS:
+        return None
+    with _engine_lock:
+        cached = _engine_cache.get(key)
+        if cached is not None:
+            return cached
+        from myjarvis.core.registry import TTSRegistry
+        import myjarvis.speech  # noqa: F401
+
+        if not TTSRegistry.contains(key):
+            return None
+        try:
+            candidate = TTSRegistry.get(key)()
+            if not candidate.health():
+                return None
+        except Exception:
+            logger.debug("TTS engine %s unavailable", key, exc_info=True)
+            return None
+        _engine_cache[key] = candidate
+        return candidate
+
+
+@speech_router.get("/tts/engines")
+async def tts_engines():
+    """List the selectable voice engines and whether each one is available now."""
+    def probe():
+        out = []
+        for key in _ENGINE_KEYS:
+            backend = _engine_backend(key)
+            voices: list[str] = []
+            # Human-readable names per voice ID, for engines that publish them.
+            names: dict[str, str] = {}
+            if backend is not None:
+                try:
+                    voices = list(backend.available_voices())
+                except Exception:  # noqa: BLE001 - a backend may not enumerate its voices
+                    logger.debug("TTS engine %s did not list its voices", key, exc_info=True)
+                try:
+                    names = dict(backend.available_voice_names())
+                except Exception:  # noqa: BLE001 - names are optional
+                    logger.debug("TTS engine %s did not list voice names", key, exc_info=True)
+            out.append(
+                {
+                    "id": key,
+                    "available": backend is not None,
+                    "voices": voices,
+                    "voice_names": names,
+                }
+            )
+        return out
+
+    return {"engines": await asyncio.to_thread(probe)}
+
+
 @speech_router.post("/synthesize")
 async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     """Synthesize text to speech and return the audio as WAV."""
@@ -1150,7 +1267,11 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             detail=f"Text exceeds {_MAX_TTS_CHARS} characters",
         )
 
-    backend = await _resolve_tts_backend(request)
+    backend = None
+    if body.engine:
+        backend = await asyncio.to_thread(_engine_backend, body.engine)
+    if backend is None:
+        backend = await _resolve_tts_backend(request)
     if backend is None:
         raise HTTPException(
             status_code=501, detail="No text-to-speech backend available"
@@ -1162,18 +1283,54 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     if body.speed is not None:
         speed = body.speed
 
-    try:
-        result = await asyncio.to_thread(
-            backend.synthesize,
+    async def synthesize_with(active, active_voice: str, active_speed: float):
+        return await asyncio.to_thread(
+            active.synthesize,
             text,
-            voice_id=voice_id,
-            speed=speed,
+            voice_id=active_voice,
+            speed=active_speed,
             output_format="wav",
             language=body.language or None,
         )
+
+    try:
+        result = await synthesize_with(backend, voice_id, speed)
     except Exception as exc:
-        logger.exception("Speech synthesis failed")
-        raise HTTPException(status_code=500, detail="Speech synthesis failed") from exc
+        # A chosen engine can fail on its own side (a rate limit or an expired
+        # key, for one). The reply is still spoken: retry once on the configured
+        # backend, with that backend's own voice.
+        fallback = None
+        if (
+            body.engine
+            and body.allow_fallback
+            and getattr(backend, "backend_id", "") == body.engine
+        ):
+            fallback = await _resolve_tts_backend(request)
+        if fallback is None or getattr(fallback, "backend_id", "") == body.engine:
+            logger.exception("Speech synthesis failed")
+            # The settings page asks for the reason, so it can show why the
+            # chosen voice failed (a rate limit, for example).
+            detail = "Speech synthesis failed"
+            if not body.allow_fallback:
+                detail = f"Speech synthesis failed: {exc}"
+            raise HTTPException(status_code=500, detail=detail) from exc
+
+        logger.warning(
+            "TTS engine %r failed (%s); using %r instead",
+            body.engine,
+            exc,
+            getattr(fallback, "backend_id", ""),
+        )
+        fallback_voice, fallback_speed = _tts_voice_and_speed(request, fallback)
+        if body.speed is not None:
+            fallback_speed = body.speed
+        try:
+            result = await synthesize_with(fallback, fallback_voice, fallback_speed)
+        except Exception as fallback_exc:
+            logger.exception("Speech synthesis failed")
+            raise HTTPException(
+                status_code=500, detail="Speech synthesis failed"
+            ) from fallback_exc
 
     return Response(
         content=result.audio,
@@ -1183,6 +1340,36 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             "X-Sample-Rate": str(result.sample_rate),
         },
     )
+
+
+def _voice_bus(request: Request):
+    """Return the process signal bus for the server's config."""
+    from myjarvis.speech.signals import get_signal_bus
+
+    return get_signal_bus(getattr(request.app.state, "config", None))
+
+
+@speech_router.get("/signals")
+async def voice_signals(request: Request):
+    """Read the current voice state, waveform and alert from the bus."""
+    return await asyncio.to_thread(_voice_bus(request).snapshot)
+
+
+@speech_router.post("/state")
+async def set_voice_state(request: Request, body: VoiceStateRequest):
+    """Publish a voice state (idle, listening, thinking or speaking)."""
+    try:
+        state = await asyncio.to_thread(_voice_bus(request).set_state, body.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "state": state}
+
+
+@speech_router.post("/waveform")
+async def set_voice_waveform(request: Request, body: VoiceWaveformRequest):
+    """Publish a waveform snapshot (amplitudes between 0 and 1)."""
+    samples = await asyncio.to_thread(_voice_bus(request).set_waveform, body.samples)
+    return {"ok": True, "samples": len(samples)}
 
 
 @speech_router.get("/tts/health")
@@ -1422,8 +1609,12 @@ def include_all_routes(app) -> None:
     from myjarvis.server.approval_routes import (
         router as approval_router,  # noqa: PLC0415
     )
+    from myjarvis.server.assurance_routes import (
+        router as assurance_router,  # noqa: PLC0415
+    )
 
     app.include_router(approval_router)
+    app.include_router(assurance_router)
     app.include_router(agents_router)
     app.include_router(memory_router)
     app.include_router(traces_router)

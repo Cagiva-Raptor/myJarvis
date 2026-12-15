@@ -1,6 +1,9 @@
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
-import { BarChart3, Cpu, Plus, Search, Settings } from 'lucide-react';
+import { BarChart3, Cpu, Download, Plus, Search, Settings } from 'lucide-react';
 import { useAppStore } from '../../lib/store';
+import { downloadSessionExport } from '../../lib/session-export';
+import { BUILD_VERSION } from '../../lib/buildVersion';
 import { HudChip, HudWaveform } from '../HudChrome';
 
 /**
@@ -12,6 +15,8 @@ import { HudChip, HudWaveform } from '../HudChrome';
 export function HudHeader() {
   const navigate = useNavigate();
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
+  // When the menu floats over the page it does not take room from the header.
+  const sidebarOverlay = useAppStore((s) => s.settings.sidebarOverlay ?? false);
   const selectedModel = useAppStore((s) => s.selectedModel);
   const serverInfo = useAppStore((s) => s.serverInfo);
   const streamState = useAppStore((s) => s.streamState);
@@ -20,7 +25,28 @@ export function HudHeader() {
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const createConversation = useAppStore((s) => s.createConversation);
   const lastReplyLanguage = useAppStore((s) => s.lastReplyLanguage);
+  const lastInputWasVoice = useAppStore((s) => s.lastInputWasVoice);
   const messages = useAppStore((s) => s.messages);
+  const activeId = useAppStore((s) => s.activeId);
+  const conversations = useAppStore((s) => s.conversations);
+  // The expanded Context Field starts under this bar. Publish the real height
+  // so the panel can never cover the camera and approval buttons, also when
+  // the chips wrap on a narrow window.
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const publish = () => {
+      // Use the viewport position, not the height: the page has a small top
+      // inset, so the bar's bottom edge is the line the panel must start at.
+      const bottom = Math.max(0, Math.ceil(el.getBoundingClientRect().bottom));
+      document.documentElement.style.setProperty('--hud-header-height', `${bottom}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const busy = streamState.isStreaming;
   const online = Boolean(serverInfo);
@@ -33,22 +59,66 @@ export function HudHeader() {
     navigate('/');
   };
 
+  // Download the whole session as JSON so a bad answer can be inspected
+  // offline: messages, tool calls, usage, telemetry and client details.
+  const handleExport = () => {
+    const active = activeId
+      ? conversations.find((c) => c.id === activeId) ?? null
+      : null;
+    downloadSessionExport({
+      conversationId: activeId,
+      title: active?.title || 'Untitled session',
+      model: active?.model || selectedModel || serverInfo?.model || '',
+      messages,
+      conversation: active,
+      serverInfo,
+      selectedModel,
+      deepResearch,
+      lastReplyLanguage,
+      lastInputWasVoice,
+      streamState,
+    });
+  };
+
   return (
-    <div className="shrink-0 pt-3" style={{ paddingLeft: sidebarOpen ? 16 : 80, paddingRight: 72 }}>
+    <div
+      ref={headerRef}
+      className="shrink-0 pt-3"
+      style={{
+        paddingLeft: sidebarOpen && !sidebarOverlay ? 16 : 80,
+        // The camera and approval buttons sit at the top right (about 82px
+        // wide). This padding keeps the status text clear of them.
+        paddingRight: 100,
+      }}
+    >
       <div className="flex items-center gap-4">
         <div className="min-w-0">
-          <div
-            className="leading-none"
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontWeight: 600,
-              fontSize: 21,
-              letterSpacing: '0.16em',
-              color: 'var(--color-accent)',
-              textShadow: '0 0 12px var(--color-accent-glow)',
-            }}
-          >
-            J.A.R.V.I.S.
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span
+              className="leading-none"
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontWeight: 600,
+                fontSize: 21,
+                letterSpacing: '0.16em',
+                color: 'var(--color-accent)',
+                textShadow: '0 0 12px var(--color-accent-glow)',
+              }}
+            >
+              J.A.R.V.I.S.
+            </span>
+            <span
+              className="truncate"
+              title={`Build ${BUILD_VERSION}`}
+              style={{
+                fontFamily: 'var(--font-hud)',
+                fontSize: 9,
+                letterSpacing: '0.12em',
+                color: 'color-mix(in srgb, var(--color-accent) 55%, transparent)',
+              }}
+            >
+              {BUILD_VERSION}
+            </span>
           </div>
           <div
             className="mt-1 truncate"
@@ -67,7 +137,7 @@ export function HudHeader() {
           <HudWaveform active={busy} bars={5} height={16} color={statusColor} />
           <div className="text-right">
             <div
-              className="flex items-center justify-end gap-1.5"
+              className="flex items-center gap-1.5 justify-end"
               style={{
                 fontFamily: 'var(--font-hud)',
                 fontSize: 9,
@@ -88,8 +158,9 @@ export function HudHeader() {
               {statusText}
             </div>
             <div
-              className="truncate max-w-[140px]"
+              className="truncate"
               style={{
+                maxWidth: 140,
                 fontFamily: 'var(--font-hud)',
                 fontSize: 8,
                 letterSpacing: '0.08em',
@@ -118,6 +189,13 @@ export function HudHeader() {
           title="Change model (⌘K)"
         />
         <span className="flex-1" />
+        <HudChip
+          label="EXPORT"
+          icon={<Download size={9} />}
+          onClick={handleExport}
+          disabled={messages.length === 0}
+          title="Export this session as JSON for debugging"
+        />
         <HudChip label="NIEUW" icon={<Plus size={9} />} onClick={handleNewChat} title="New chat" />
         <HudChip
           label="DASHBOARD"

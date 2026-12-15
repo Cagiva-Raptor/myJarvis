@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useVoiceLevel } from '../lib/voice-level';
 
 // Geodetische bol (Icosahedron subdivision level 2) — wired triangles in de kern.
 function icosahedronVertices(): number[][] {
@@ -74,12 +75,18 @@ interface JarvisRingProps {
   amplitude?: number;
   label?: string;
   showStatus?: boolean;
+  recording?: boolean;
 }
 
-export function JarvisRing({ size = 190, state = 'idle', amplitude = 0 }: JarvisRingProps) {
+export function JarvisRing({ size = 190, state = 'idle', amplitude = 0, recording = false }: JarvisRingProps) {
   const active = state !== 'idle';
+  // Lip-sync: the core grows with the loudness of the voice that is playing.
+  const voiceLevel = useVoiceLevel((s) => s.level);
+  const live = Math.max(amplitude, voiceLevel);
+  const pulse = 1 + Math.min(0.55, live * 0.8);
   const accent = 'var(--color-accent)';
   const warm = 'var(--color-accent-amber)';
+  const coreColor = recording ? warm : accent;
 
   // 3D-rotatie van de sphere (tumbling in alle richtingen).
   //
@@ -107,7 +114,7 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0 }: Jarvis
   const rotX = 0.4 + 0.2 * Math.sin(t * 0.35);
   const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
   const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
-  const coreR = 32;
+  const coreR = 32 * pulse;
   const cx = 100, cy = 100;
   const lines = GEODESIC_EDGES.map(([a, b]) => {
     const proj = (v: number[]) => {
@@ -158,20 +165,24 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0 }: Jarvis
         <circle cx="100" cy="100" r="94" fill="none" stroke={accent} strokeWidth="1" strokeDasharray="2 8" opacity="0.30" />
       </g>
 
-      {/* Roterende groep: cyan boog + oranje accentboog */}
+      {/* Oranje accentboog draait de andere kant op; ligt dichter naar de kern (binnen de blauwe boog). */}
+      <g className="jarvis-spin-reverse">
+        <circle cx="100" cy="100" r="70" fill="none" stroke={warm} strokeWidth="2.5" strokeDasharray="40 420" strokeLinecap="round" opacity={active ? 1 : 0.7} />
+      </g>
+
+      {/* Roterende groep: cyan boog (boven de oranje boog) */}
       <g className="jarvis-spin">
         <circle cx="100" cy="100" r="74" fill="none" stroke={accent} strokeWidth="3" strokeDasharray="120 340" strokeLinecap="round" opacity={active ? 1 : 0.7} />
-        <circle cx="100" cy="100" r="74" fill="none" stroke={warm} strokeWidth="2.5" strokeDasharray="40 420" strokeLinecap="round" opacity={active ? 1 : 0.7} />
       </g>
 
       {/* Tegenroterende gestippelde ring */}
       <g className="jarvis-spin-reverse">
-        <circle cx="100" cy="100" r="62" fill="none" stroke={accent} strokeWidth="1.5" strokeDasharray="6 10" opacity="0.6" />
+        <circle cx="100" cy="100" r="60" fill="none" stroke={accent} strokeWidth="1.5" strokeDasharray="6 10" opacity="0.6" />
       </g>
 
-      {/* Secundaire boog (roteert) */}
-      <g className="jarvis-spin">
-        <circle cx="100" cy="100" r="68" fill="none" stroke={accent} strokeWidth="2" strokeDasharray="80 340" strokeLinecap="round" opacity="0.5" />
+      {/* Secundaire boog (roteert trager dan de buitenste blauwe boog) */}
+      <g className="jarvis-spin" style={{ animationDuration: '24s' }}>
+        <circle cx="100" cy="100" r="64" fill="none" stroke={accent} strokeWidth="2" strokeDasharray="80 340" strokeLinecap="round" opacity="0.5" />
       </g>
 
       {/* 12 radiale streepjes */}
@@ -193,22 +204,31 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0 }: Jarvis
       })}
 
       {/* Binnenste cirkel (strakke rand) met geodetische bol in het center. */}
-      <circle cx="100" cy="100" r="36" fill="black" stroke={accent} strokeWidth="2" opacity="0.9" />
-      <g opacity={active ? 0.98 : 0.7}>
+      <defs>
+        <filter id="jarvis-gold-glow" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="4" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <circle cx="100" cy="100" r={36 * pulse} fill="var(--color-bg)" stroke={coreColor} strokeWidth="2" opacity="0.9" filter={recording ? 'url(#jarvis-gold-glow)' : undefined} />
+      <g opacity={active ? 0.98 : 0.7} filter={recording ? 'url(#jarvis-gold-glow)' : undefined}>
         {lines.map((l, i) => (
           <g key={i}>
             <line
               x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2}
-              stroke={accent}
-              strokeWidth={0.9}
-              strokeOpacity={l.shade}
+              stroke={coreColor}
+              strokeWidth={recording ? 1.2 : 0.9}
+              strokeOpacity={recording ? Math.min(1, l.shade + 0.2) : l.shade}
               strokeLinecap="round"
             />
             <line
               x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2}
-              stroke={accent}
-              strokeWidth={2.2}
-              strokeOpacity={l.shade * 0.35}
+              stroke={coreColor}
+              strokeWidth={recording ? 3.2 : 2.2}
+              strokeOpacity={recording ? l.shade * 0.55 : l.shade * 0.35}
               strokeLinecap="round"
             />
           </g>
@@ -216,7 +236,7 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0 }: Jarvis
       </g>
 
       {/* Kleine witte kern */}
-      <circle cx="100" cy="100" r="6" fill={accent} opacity="0.95" />
+      <circle cx="100" cy="100" r={6 * (0.85 + live * 0.9)} fill={coreColor} opacity="0.95" filter={recording ? 'url(#jarvis-gold-glow)' : undefined} />
     </svg>
   );
 }

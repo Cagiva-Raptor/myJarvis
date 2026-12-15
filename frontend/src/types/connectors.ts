@@ -71,6 +71,9 @@ export interface SyncStatus {
   oldest_item_date?: string | null;
   last_sync: string | null;
   error: string | null;
+  /** True when the user already marked this exact error as seen. The card
+   *  then shows a warning (orange) instead of an error (red). */
+  acknowledged?: boolean;
 }
 
 export interface ConnectRequest {

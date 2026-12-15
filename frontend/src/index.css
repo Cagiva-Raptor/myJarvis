@@ -293,6 +293,12 @@
     margin-bottom: 0;
   }
 
+  /* Attention points (Aandachtspunten) — rendered in yellow so they stand out. */
+  .prose .attention {
+    color: var(--color-warning);
+    font-weight: 600;
+  }
+
   .prose code:not(pre code) {
     background: var(--color-code-bg);
     padding: 0.15em 0.35em;
@@ -405,6 +411,26 @@
     0%   { transform: rotate(0deg);   opacity: 0.4; }
     50%  { opacity: 0.9; }
     100% { transform: rotate(360deg); opacity: 0.4; }
+  }
+
+  @keyframes hud-led-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .hud-frame.hud-live-ring {
+    position: relative;
+  }
+  .hud-frame.hud-live-ring::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+    border-radius: 10px;
+    background: conic-gradient(from 0deg, transparent 0deg, var(--color-accent) 80deg, transparent 160deg);
+    animation: hud-led-spin 1.4s linear infinite;
+    pointer-events: none;
+    z-index: -1;
+    filter: blur(3px);
+    opacity: 0.9;
   }
 
   .hud-label {
@@ -858,7 +884,7 @@
 .hud-scanlines {
   position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: 1;
   pointer-events: none;
   overflow: hidden;
 }
@@ -934,3 +960,6 @@
 @media (prefers-reduced-motion: reduce) {
   .context-focus { animation: none; box-shadow: 0 0 0 1px var(--color-accent); }
 }
+
+.setting-row { border-bottom: 1px solid var(--color-border-subtle); }
+.setting-row:last-child { border-bottom: none; }

@@ -387,8 +387,24 @@ class ApprovalStore:
         self._conn.close()
 
 
+_STORE: Optional[ApprovalStore] = None
+
+
+def get_store() -> ApprovalStore:
+    """Return the shared approval store.
+
+    The tool executor, the proactive agent and the UI routes must use the same
+    instance, otherwise a queued approval never shows up in the overview.
+    """
+    global _STORE
+    if _STORE is None:
+        _STORE = ApprovalStore()
+    return _STORE
+
+
 __all__ = [
     "ApprovalStore",
+    "get_store",
     "PendingAction",
     "PermissionRule",
     "DECISION_ALWAYS_APPROVE",

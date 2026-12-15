@@ -75,6 +75,11 @@ tools-search = [
     "tavily-python>=0.3",
     "ddgs>=9.11.4",
 ]
+# Face identity: on-device 256-value face vectors from an aligned face crop.
+vision-face = [
+    "ai-edge-litert>=2.4",
+    "pillow>=10",
+]
 memory-faiss = [
     "faiss-cpu>=1.7",
     "sentence-transformers>=2.2",
@@ -113,6 +118,7 @@ desktop = [
 # present on PATH (brew install espeak-ng) for out-of-dictionary words.
 voice = [
     "kokoro>=0.9",
+    "pocket-tts>=4.0",
     "soundfile>=0.12",
     "sounddevice>=0.5",  # play_wav / record_until_silence in speech/voice_io.py
     "numpy>=1.24",
@@ -295,6 +301,8 @@ select = ["E", "F", "I", "W"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/myjarvis/evals/datasets/*.py" = ["E501"]
+# Long SQL statements in the user store are easier to read unbroken.
+"src/myjarvis/core/users.py" = ["E501"]
 "src/myjarvis/evals/scorers/*.py" = ["E501"]
 # hybrid/ is research code with long prompt strings and paradigm-specific
 # config dicts — same relaxation as evals research code above. The ``**`` glob

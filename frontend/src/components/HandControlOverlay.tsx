@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HandLandmarker } from '@mediapipe/tasks-vision';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
-import { ExternalLink, Hand, Maximize2, Minimize2, X } from 'lucide-react';
+import { Box, ExternalLink, Hand, Maximize2, Minimize2, X } from 'lucide-react';
 import { useAppStore } from '../lib/store';
-import { Hand3DRenderer } from '../lib/hand3d';
+import { Hand3DRenderer, readHand3DCal } from '../lib/hand3d';
+import { setHandCameraStatus } from '../lib/handStatus';
+import { HAND_FRAME_EVENT } from './Chat/Scene3DViewer';
 // The MediaPipe wasm runtime ships with the package. `?url` makes Vite emit it
 // as an asset next to the bundle, so hand control also works without internet.
 import wasmLoaderUrl from '@mediapipe/tasks-vision/vision_wasm_internal.js?url';
@@ -45,7 +47,7 @@ const MIN_FRAME_MS = 42;
 // Where the separate preview window was last seen. Kept in this browser, so
 // it comes back in the same spot after a reload or a restart.
 const GEOM_KEY = 'myjarvis-hand-preview-window';
-const DEFAULT_GEOM = { x: 80, y: 80, w: 480, h: 360 };
+const DEFAULT_GEOM = { x: 80, y: 80, w: 480, h: 360, max: false };
 
 type Geom = typeof DEFAULT_GEOM;
 type Status = 'starting' | 'ready' | 'error';
@@ -62,6 +64,7 @@ function loadGeom(): Geom {
       y: num(g.y, DEFAULT_GEOM.y),
       w: Math.max(240, num(g.w, DEFAULT_GEOM.w)),
       h: Math.max(160, num(g.h, DEFAULT_GEOM.h)),
+      max: g.max === true,
     };
   } catch {
     return DEFAULT_GEOM;
@@ -108,6 +111,29 @@ function firePointer(
   } else {
     el.dispatchEvent(new MouseEvent(type, init));
   }
+}
+
+// Maps a hand from the mirrored, cover-fitted video onto the preview box, in the
+// format Hand3DRenderer expects (x is mirrored there, so it is inverted here).
+function previewLandmarks(
+  lm: NormalizedLandmark[],
+  cw: number,
+  ch: number,
+  vw: number,
+  vh: number,
+  dx: number,
+  dy: number,
+): NormalizedLandmark[] {
+  const scale = Math.max(cw / vw, ch / vh);
+  const dw = vw * scale;
+  const dh = vh * scale;
+  const ox = (cw - dw) / 2;
+  const oy = (ch - dh) / 2;
+  return lm.map((p) => {
+    const px = ox + (1 - p.x) * dw + dx;
+    const py = oy + p.y * dh + dy;
+    return { x: 1 - px / cw, y: py / ch, z: ((p.z ?? 0) * dw) / cw } as NormalizedLandmark;
+  });
 }
 
 function drawHandSkeleton(
@@ -180,6 +206,9 @@ export function HandControlOverlay() {
   const skeletonOn = useAppStore((s) => s.settings.handSkeleton ?? true);
   const detached = useAppStore((s) => s.settings.handPreviewDetached ?? false);
   const previewOpen = useAppStore((s) => s.settings.handPreviewOpen ?? true);
+  const show3dButton = useAppStore((s) => s.settings.show3dButton ?? true);
+  const scene3dOpen = useAppStore((s) => s.scene3dOpen);
+  const scene3dLast = useAppStore((s) => s.scene3d);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -187,6 +216,10 @@ export function HandControlOverlay() {
   // Jarvis screen, also when the camera preview sits in its own window.
   const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const screenWebGLRef = useRef<HTMLCanvasElement | null>(null);
+  const previewWebGLRef = useRef<HTMLCanvasElement | null>(null);
+  const popupWebGLRef = useRef<HTMLCanvasElement | null>(null);
+  const previewHand3dRef = useRef<Hand3DRenderer | null>(null);
+  const previewHand3dCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hand3dRef = useRef<Hand3DRenderer | null>(null);
   const cursorRefs = useRef<Array<HTMLDivElement | null>>([null, null]);
 
@@ -228,11 +261,15 @@ export function HandControlOverlay() {
   const rememberPopupGeom = () => {
     const win = popupRef.current;
     if (!win || win.closed) return;
+    const maxed =
+      win.outerWidth >= window.screen.availWidth - 16 &&
+      win.outerHeight >= window.screen.availHeight - 16;
     saveGeom({
       x: win.screenX || DEFAULT_GEOM.x,
       y: win.screenY || DEFAULT_GEOM.y,
       w: win.outerWidth || DEFAULT_GEOM.w,
       h: win.outerHeight || DEFAULT_GEOM.h,
+      max: maxed,
     });
   };
 
@@ -241,6 +278,7 @@ export function HandControlOverlay() {
     const win = popupRef.current;
     popupRef.current = null;
     popupCanvasRef.current = null;
+    popupWebGLRef.current = null;
     popupOpenRef.current = false;
     setPopupOpen(false);
     if (win && !win.closed) {
@@ -280,6 +318,11 @@ export function HandControlOverlay() {
       canvas.style.cssText = 'display:block;width:100vw;height:100vh;pointer-events:none';
       doc.body.appendChild(canvas);
       popupCanvasRef.current = canvas;
+      const meshCanvas = doc.createElement('canvas');
+      meshCanvas.style.cssText =
+        'position:absolute;left:0;top:0;width:100vw;height:100vh;pointer-events:none';
+      doc.body.appendChild(meshCanvas);
+      popupWebGLRef.current = meshCanvas;
     } catch {
       // Cross-origin window: nothing we can draw into.
       setPopupBlocked(true);
@@ -290,6 +333,11 @@ export function HandControlOverlay() {
     try {
       win.moveTo(g.x, g.y);
       win.resizeTo(g.w, g.h);
+      if (g.max) {
+        const s = window.screen as Screen & { availLeft?: number; availTop?: number };
+        win.moveTo(s.availLeft ?? 0, s.availTop ?? 0);
+        win.resizeTo(s.availWidth, s.availHeight);
+      }
     } catch {
       // Some browsers ignore this; the size from the features stays.
     }
@@ -323,6 +371,18 @@ export function HandControlOverlay() {
     closePreviewWindow();
     updateSettings({ handPreviewDetached: false, handPreviewOpen: true });
   }, [closePreviewWindow, updateSettings]);
+
+  // When hand control comes back, a preview that was undocked comes back too,
+  // in the same spot (and maximized if it was). A browser may block this if
+  // there was no click; then the panel shows the "Open window" button.
+  useEffect(() => {
+    const s = useAppStore.getState().settings;
+    if (s.handPreviewDetached && s.handPreviewOpen !== false) {
+      openPreviewWindow();
+    }
+    // Only on mount: later changes come from the buttons.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -592,6 +652,32 @@ export function HandControlOverlay() {
       const activeIndex = activePaint >= 0 ? activePaint : 0;
 
       if (previewVisible) paintPreview(paintHands, paintRatios, activeIndex, withSkeleton, false);
+      const meshTarget = settings.handPreviewDetached ? popupWebGLRef.current : previewWebGLRef.current;
+      const meshSource = settings.handPreviewDetached ? popupCanvasRef.current : canvasRef.current;
+      if (previewVisible && meshTarget && meshSource) {
+        if (previewHand3dCanvasRef.current !== meshTarget) {
+          previewHand3dRef.current?.dispose();
+          previewHand3dRef.current = null;
+          try {
+            previewHand3dRef.current = new Hand3DRenderer(meshTarget, { interactive: false });
+            previewHand3dCanvasRef.current = meshTarget;
+          } catch {
+            previewHand3dRef.current = null;
+          }
+        }
+        const pr = previewHand3dRef.current;
+        const pcw = Math.round(meshSource.clientWidth);
+        const pch = Math.round(meshSource.clientHeight);
+        const vid = videoRef.current;
+        if (pr && pcw && pch && vid && vid.videoWidth) {
+          const cal = readHand3DCal();
+          const mapped = paintHands.map((h) =>
+            previewLandmarks(h, pcw, pch, vid.videoWidth, vid.videoHeight, cal.previewOffsetX, cal.previewOffsetY),
+          );
+          pr.setHands(realHand ? mapped : [], pcw, pch, realHand, activeIndex);
+          pr.render();
+        }
+      }
       if (withSkeleton) paintScreen(paintHands, paintRatios, activeIndex, false);
       else clearScreen();
 
@@ -752,6 +838,22 @@ export function HandControlOverlay() {
         }
         setCursor(slot, px, py, true, pinchingRef.current[slot], ratio);
       }
+
+      window.dispatchEvent(
+        new CustomEvent(HAND_FRAME_EVENT, {
+          detail: {
+            hands: [0, 1].map((slot) =>
+              slots[slot]
+                ? {
+                    x: smoothRef.current[slot].x * window.innerWidth,
+                    y: smoothRef.current[slot].y * window.innerHeight,
+                    pinching: pinchingRef.current[slot],
+                  }
+                : null,
+            ),
+          },
+        }),
+      );
     };
 
     (async () => {
@@ -833,8 +935,20 @@ export function HandControlOverlay() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Close the separate window when hand control itself stops.
-  useEffect(() => () => closePreviewWindow(), [closePreviewWindow]);
+  // Show the camera state on the icon in the header.
+  useEffect(() => {
+    setHandCameraStatus(status);
+  }, [status]);
+
+  // Close the separate window when hand control itself stops, and tell the
+  // header icon that the camera is off.
+  useEffect(
+    () => () => {
+      closePreviewWindow();
+      setHandCameraStatus('off');
+    },
+    [closePreviewWindow],
+  );
 
   return (
     <>
@@ -942,6 +1056,18 @@ export function HandControlOverlay() {
               <ExternalLink size={12} />
             </button>
           )}
+          {show3dButton && (
+            <button
+              onClick={() => useAppStore.getState().setScene3dOpen(!scene3dOpen)}
+              disabled={!scene3dLast}
+              aria-label={scene3dOpen ? 'Verberg 3D-model' : 'Toon 3D-model'}
+              title={scene3dLast ? (scene3dOpen ? 'Verberg 3D-model' : 'Toon 3D-model') : 'Nog geen 3D-model'}
+              className="ml-1 cursor-pointer rounded p-0.5 disabled:opacity-40 disabled:cursor-default"
+              style={{ color: scene3dOpen ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}
+            >
+              <Box size={12} />
+            </button>
+          )}
           {!detached && (
             <button
               onClick={() => updateSettings({ handPreviewOpen: !previewOpen })}
@@ -992,6 +1118,19 @@ export function HandControlOverlay() {
               width: '100%',
               height: '100%',
               zIndex: 2,
+              pointerEvents: 'none',
+            }}
+          />
+          <canvas
+            ref={previewWebGLRef}
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'block',
+              width: '100%',
+              height: '100%',
+              zIndex: 3,
               pointerEvents: 'none',
             }}
           />

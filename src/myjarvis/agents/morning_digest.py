@@ -186,6 +186,19 @@ class MorningDigestAgent(ToolUsingAgent):
         except Exception:  # noqa: BLE001
             pass  # Evaluator failure shouldn't block digest delivery
 
+        # Append a hint when no connector is set to sync periodically.
+        try:
+            from myjarvis.core.config import load_config
+
+            _cfg = load_config()
+            if not getattr(_cfg.digest, "periodic_connectors", []):
+                narrative = (
+                    narrative.rstrip()
+                    + "\n\nNo connector is configured for periodic sync."
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
         # Step 3: Generate audio via TTS
         # Strip any markdown that slipped through (##, *, -, etc.)
         import re

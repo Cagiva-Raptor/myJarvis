@@ -27,6 +27,25 @@ def __getattr__(name: str) -> Any:
     return getattr(_tts_discovery, target)
 
 
+def _signal_bus(config: object | None = None):
+    """Return the voice signal bus for a local HUD, or None on failure."""
+    try:
+        from myjarvis.speech.signals import get_signal_bus
+
+        return get_signal_bus(config)
+    except Exception:
+        return None
+
+
+def _report_voice_state(config: object | None, state: str) -> None:
+    bus = _signal_bus(config)
+    if bus is not None:
+        try:
+            bus.set_state(state)
+        except Exception:
+            pass
+
+
 def _terminal_safe_text(value: object) -> str:
     """Remove terminal controls and escape Rich markup from dynamic text."""
     printable = "".join(
@@ -145,6 +164,7 @@ def record_voice(
         return VOICE_EXIT
 
     console.print("[dim cyan]Listening… (speak now, stops on silence)[/dim cyan]")
+    _report_voice_state(active_session._config, "listening")
     try:
         audio_bytes = record_until_silence()
     except KeyboardInterrupt:
@@ -157,11 +177,13 @@ def record_voice(
         console.print(f"[red]Mic error: {_terminal_safe_text(exc)}[/red]")
         return VOICE_EXIT
 
+    _report_voice_state(active_session._config, "thinking")
     console.print("[dim]Transcribing…[/dim]")
     try:
         result = backend.transcribe(
             audio_bytes, format="wav", language=active_session.get_stt_language()
         )
+        _report_voice_state(active_session._config, "idle")
         text = result.text.strip()
         if text:
             console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(text)}")
@@ -195,7 +217,15 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
                 synth_kwargs["voice_id"] = voice_id
             result = backend.synthesize(text, **synth_kwargs)
             if result.audio:
+                bus = _signal_bus(active_session._config)
+                if bus is not None:
+                    try:
+                        bus.set_state("speaking")
+                        bus.set_waveform_from_wav(result.audio)
+                    except Exception:
+                        pass
                 play_wav(result.audio, sample_rate=result.sample_rate)
+                _report_voice_state(active_session._config, "idle")
             return
         except Exception as exc:
             console.print(
@@ -206,8 +236,8 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
             active_session.discard_tts_backend()
 
     console.print(
-        "[dim yellow]No TTS backend available — install kokoro: "
-        "pip install kokoro[/dim yellow]"
+        "[dim yellow]No TTS backend available — install a local voice engine: "
+        "pip install 'myJarvis[speech]'[/dim yellow]"
     )
 
 

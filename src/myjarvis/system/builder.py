@@ -701,7 +701,9 @@ class SystemBuilder:
         args = cfg.get("args", [])
 
         if url:
-            transport = StreamableHTTPTransport(url=url, token=token)
+            transport = StreamableHTTPTransport(
+                url=url, token=token, verify=bool(cfg.get("verify", True))
+            )
         elif command:
             transport = StdioTransport(command=[command] + args)
         else:

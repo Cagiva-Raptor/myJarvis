@@ -17,6 +17,8 @@ class _BrowserSession:
         self._playwright = None
         self._browser = None
         self._page = None
+        self.current_url: str | None = None
+        self.current_title: str | None = None
 
     def _ensure_browser(self) -> None:
         if self._page is not None:
@@ -118,6 +120,8 @@ class BrowserNavigateTool(BaseTool):
             page = _session.page
             response = page.goto(url, wait_until=wait_for)
             title = page.title()
+            _session.current_url = page.url
+            _session.current_title = title
             text_content = page.inner_text("body")
             if len(text_content) > 5000:
                 text_content = text_content[:5000] + "\n\n[Content truncated]"
@@ -687,10 +691,22 @@ class BrowserExtractTool(BaseTool):
             )
 
 
+def get_browser_state() -> dict:
+    """Return the URL/title of the shared headless browser session."""
+    try:
+        return {
+            "url": _session.current_url,
+            "title": _session.current_title,
+        }
+    except Exception:
+        return {"url": None, "title": None}
+
+
 __all__ = [
     "BrowserNavigateTool",
     "BrowserClickTool",
     "BrowserTypeTool",
     "BrowserScreenshotTool",
     "BrowserExtractTool",
+    "get_browser_state",
 ]

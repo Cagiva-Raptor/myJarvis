@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router';
+import { CHROME_Z_INDEX } from '../../lib/zIndex';
 import {
   MessageSquare,
   Plus,
@@ -18,9 +19,13 @@ import {
   ScrollText,
   Database,
   Inbox,
+  Globe,
+  Camera,
+  LogOut,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
 import { useAppStore } from '../../lib/store';
+import { useAuth, signOut } from '../../lib/auth';
 
 export function Sidebar() {
   const navigate = useNavigate();
@@ -38,12 +43,19 @@ export function Sidebar() {
 
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
+
+  // Optional: a click on a chat or a menu item closes the menu again.
+  const closeMenuAfterClick = () => {
+    if (settings.sidebarCloseOnSelect) setSidebarOpen(false);
+  };
 
   const ThemeIcon = settings.theme === 'light' ? Sun : settings.theme === 'dark' ? Moon : Monitor;
   const nextTheme = settings.theme === 'light' ? 'dark' : settings.theme === 'dark' ? 'system' : 'light';
 
   const messages = useAppStore((s) => s.messages);
   const handleNewChat = () => {
+    closeMenuAfterClick();
     // Don't create a new chat if the current one is empty
     if (messages.length === 0) {
       navigate('/');
@@ -53,16 +65,22 @@ export function Sidebar() {
     navigate('/');
   };
 
+  const auth = useAuth();
+  const allowed = (permission: string) =>
+    !auth.enabled || Boolean(auth.user?.permissions?.includes(permission));
+
   const navItems = [
-    { path: '/', icon: MessageSquare, label: 'Chat' },
-    { path: '/mail', icon: Inbox, label: 'Inbox' },
-    { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
-    { path: '/data-sources', icon: Database, label: 'Data Sources' },
-    { path: '/agents', icon: Bot, label: 'Agents' },
-    { path: '/logs', icon: ScrollText, label: 'Logs' },
-    { path: '/settings', icon: Settings, label: 'Settings' },
-    { path: '/get-started', icon: Rocket, label: 'Get Started' },
-  ];
+    { path: '/', icon: MessageSquare, label: 'Chat', permission: 'chat' },
+    { path: '/mail', icon: Inbox, label: 'Inbox', permission: 'mail' },
+    { path: '/browser', icon: Globe, label: 'Browser', permission: 'browser' },
+    { path: '/cameras', icon: Camera, label: 'Cameras', permission: 'data_sources' },
+    { path: '/dashboard', icon: BarChart3, label: 'Dashboard', permission: 'dashboard' },
+    { path: '/data-sources', icon: Database, label: 'Data Sources', permission: 'data_sources' },
+    { path: '/agents', icon: Bot, label: 'Agents', permission: 'agents' },
+    { path: '/logs', icon: ScrollText, label: 'Logs', permission: 'logs' },
+    { path: '/settings', icon: Settings, label: 'Settings', permission: 'settings' },
+    { path: '/get-started', icon: Rocket, label: 'Get Started', permission: '' },
+  ].filter((item) => !item.permission || allowed(item.permission));
 
   return (
     <>
@@ -70,8 +88,8 @@ export function Sidebar() {
       {!sidebarOpen && (
         <button
           onClick={toggleSidebar}
-          className="fixed top-3 left-3 z-30 p-2 rounded-lg transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-secondary)', background: 'var(--color-bg-secondary)' }}
+          className="fixed top-3 left-3 p-2 rounded-lg transition-colors cursor-pointer"
+          style={{ color: 'var(--color-text-secondary)', background: 'var(--color-bg-secondary)', zIndex: CHROME_Z_INDEX }}
           onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
           onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--color-bg-secondary)')}
         >
@@ -80,16 +98,24 @@ export function Sidebar() {
       )}
 
       <aside
+        data-hud-inset="sidebar"
         className={`
           flex flex-col h-full shrink-0 transition-all duration-200 ease-in-out overflow-hidden
-          fixed md:relative z-30
+          ${settings.sidebarOverlay
+            ? 'fixed inset-y-0 left-0'
+            : 'fixed md:relative'}
           ${sidebarOpen ? 'w-[260px]' : 'w-0'}
         `}
         style={{
+          zIndex: CHROME_Z_INDEX,
           background: 'var(--color-sidebar)',
           backdropFilter: 'blur(20px)',
           WebkitBackdropFilter: 'blur(20px)',
           borderRight: sidebarOpen ? '1px solid var(--color-border)' : 'none',
+          boxShadow:
+            settings.sidebarOverlay && sidebarOpen
+              ? '8px 0 24px rgba(0, 0, 0, 0.35)'
+              : 'none',
         }}
       >
         <div className="flex flex-col h-full w-[260px]">
@@ -195,12 +221,39 @@ export function Sidebar() {
 
           {/* Bottom nav */}
           <nav className="px-2 pb-3 pt-2 flex flex-col gap-0.5" style={{ borderTop: '1px solid var(--color-border)' }}>
+            {/* Who is logged in, with a way out from any page. */}
+            {auth.enabled && auth.user && (
+              <div
+                className="flex items-center gap-2 px-3 py-2 mb-1 rounded-lg"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs truncate">{auth.user.display_name}</div>
+                  <div className="text-[10px] truncate" style={{ color: 'var(--color-text-tertiary)' }}>
+                    {auth.user.role}
+                  </div>
+                </div>
+                <button
+                  onClick={() => void signOut()}
+                  title="Log out"
+                  className="p-1.5 rounded-lg transition-colors cursor-pointer"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                >
+                  <LogOut size={14} />
+                </button>
+              </div>
+            )}
             {navItems.map((item) => {
               const isActive = location.pathname === item.path;
               return (
                 <button
                   key={item.path}
-                  onClick={() => navigate(item.path)}
+                  onClick={() => {
+                    navigate(item.path);
+                    closeMenuAfterClick();
+                  }}
                   className="relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors w-full text-left cursor-pointer"
                   style={{
                     background: isActive ? 'var(--color-accent-subtle)' : 'transparent',

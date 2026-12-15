@@ -630,6 +630,9 @@ class IntelligenceConfig:
     model_long: str = ""
     model_code: str = ""
     fallback_model: str = ""
+    # Ordered fallbacks, tried in turn when the primary model fails: a comma
+    # separated list of model names.
+    model_ladder: str = ""
     model_path: str = ""  # Local weights (HF repo, GGUF file, etc.)
     checkpoint_path: str = ""  # Checkpoint/adapter path
     quantization: str = "none"  # none, fp8, int8, int4, gguf_q4, gguf_q8
@@ -1654,11 +1657,21 @@ class SpeechConfig:
     # Text-to-speech. ``voice_id`` is interpreted by ``tts_backend`` only --
     # voice IDs are not portable between backends, so if voice output falls
     # back to a different backend that backend's own default voice is used.
-    # Kokoro IDs: bm_george / bm_lewis (British male), bf_emma / bf_isabella
-    # (British female), af_* / am_* (American).
-    tts_backend: str = "kokoro"  # "kokoro", "openai_tts", "cartesia"
+    # Supertonic 3 ("local") voices: M1-M5 (male), F1-F5 (female).
+    tts_backend: str = "local"  # "local", "openai_tts", "cartesia"
     voice_id: str = "bm_george"
     voice_speed: float = 1.0
+    # Directory for the voice signal bus (``.voice_state``, ``.voice_waveform``
+    # and ``.voice_alert``). A local HUD can poll these files. Empty = use
+    # ``<config-dir>/voice``.
+    signals_dir: str = ""
+    # Audio devices by PortAudio index. -1 means "use the system default".
+    input_device: int = -1
+    output_device: int = -1
+    # Wake word. Empty means off. The phrase is matched against the local
+    # speech-to-text result, so no audio leaves the machine.
+    wake_word: str = ""
+    wake_word_threshold: int = 700
 
 
 @dataclass(slots=True)
@@ -1773,6 +1786,10 @@ class DigestConfig:
     voice_id: str = ""
     voice_speed: float = 1.0
     tts_backend: str = "cartesia"
+    # Connectors that are configured to sync on a periodic schedule.
+    # Empty means "none" and triggers a hint in the morning briefing.
+    periodic_connectors: List[str] = field(default_factory=list)
+    connector_sync_intervals: Dict[str, int] = field(default_factory=dict)
     messages: DigestSectionConfig = field(
         default_factory=lambda: DigestSectionConfig(
             sources=["gmail", "slack", "google_tasks"]

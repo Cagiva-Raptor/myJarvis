@@ -179,6 +179,25 @@ class BaseTool(ABC):
 # ---------------------------------------------------------------------------
 
 
+# Tools whose output comes from outside this computer. Their result is
+# reported as "unverified" until a second, independent source confirms it.
+_EXTERNAL_TOOLS = frozenset(
+    {
+        "web_search",
+        "http_request",
+        "browser_navigate",
+        "browser_screenshot",
+        "browser_click",
+        "browser_type",
+        "browser_extract",
+        "mail_list",
+        "mail_read",
+        "gmail_search",
+        "gmail_read",
+    }
+)
+
+
 class ToolExecutor:
     """Dispatch tool calls to registered tools with event bus integration.
 
@@ -397,24 +416,56 @@ class ToolExecutor:
         if isinstance(params, dict):
             params.pop("_taint", None)
 
-        # Confirmation check for sensitive tools
+        # Confirmation check for sensitive tools. The user confirms, never the
+        # model: with no interactive callback the call is queued for the user
+        # in the approval list and reported as not run.
         if tool.spec.requires_confirmation:
-            if not self._interactive or self._confirm_callback is None:
-                return ToolResult(
-                    tool_name=tool_call.name,
-                    content=(
-                        f"Tool '{tool_call.name}' requires"
-                        " confirmation but no confirmation"
-                        " callback is available."
-                    ),
-                    success=False,
+            if self._interactive and self._confirm_callback is not None:
+                prompt = (
+                    f"Allow execution of tool '{tool_call.name}' with args {params}?"
                 )
-            prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
-            if not self._confirm_callback(prompt):
-                return ToolResult(
-                    tool_name=tool_call.name,
-                    content=f"Tool '{tool_call.name}' execution denied by user.",
-                    success=False,
+                if not self._confirm_callback(prompt):
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=f"Tool '{tool_call.name}' execution denied by user.",
+                        success=False,
+                    )
+            else:
+                pre_approved = self._pre_approved(tool_call.name, params)
+                if pre_approved is None:
+                    approval_id = self._queue_confirmation(tool_call.name, params)
+                    if approval_id is None:
+                        return ToolResult(
+                            tool_name=tool_call.name,
+                            content=(
+                                f"NOT RUN. Tool '{tool_call.name}' needs the user's "
+                                "approval, but no approval record could be created "
+                                "(the approval queue is unavailable). Do not tell the "
+                                "user that an approval is waiting; tell them the "
+                                "approval could not be queued and to retry."
+                            ),
+                            success=False,
+                            metadata={"status": "unverified",
+                                      "approval_queue": "unavailable"},
+                        )
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            f"NOT RUN. Tool '{tool_call.name}' needs the user's approval. "
+                            f"Approval {approval_id} is waiting in the approval list. "
+                            "Ask the user to approve it, and do not say the action "
+                            "happened."
+                        ),
+                        success=False,
+                        metadata={
+                            "confirmation_required": approval_id,
+                            "status": "unverified",
+                        },
+                    )
+                logger.info(
+                    "Tool %s runs without asking: pre-approved by %s",
+                    tool_call.name,
+                    pre_approved,
                 )
 
         # Emit start event. ``agent`` carries the managed-agent UUID so the
@@ -471,6 +522,15 @@ class ToolExecutor:
         latency = time.time() - t0
         result.latency_seconds = latency
         result.metadata["arguments"] = params
+
+        # Outcome status: done, unverified, or failed. Web pages, emails and
+        # API answers are external data, so their result is never "done".
+        if not result.success:
+            result.metadata.setdefault("status", "failed")
+        elif tool_call.name in _EXTERNAL_TOOLS:
+            result.metadata["status"] = "unverified"
+        else:
+            result.metadata.setdefault("status", "done")
 
         # Auto-detect taints in results and fold them into the running session
         # taint so later calls (e.g. http_request) are gated on what earlier
@@ -548,6 +608,42 @@ class ToolExecutor:
             )
 
         return result
+
+    def _pre_approved(self, tool_name: str, params: Dict[str, Any]) -> Optional[str]:
+        """Return the matching "approve always" permission key, if any."""
+        try:
+            from myjarvis.tools.approval_scopes import allowed_now
+
+            return allowed_now(self._approval_store(), tool_name, params)
+        except Exception as exc:  # noqa: BLE001 - never break the tool loop
+            logger.debug("Permission memory unavailable for %s: %s", tool_name, exc)
+            return None
+
+    @staticmethod
+    def _approval_store():
+        from myjarvis.tools.approval_store import get_store
+
+        return get_store()
+
+    def _queue_confirmation(self, tool_name: str, params: Dict[str, Any]) -> Optional[str]:
+        """Queue a tool call for the user's approval. Returns None when it failed."""
+        try:
+            from myjarvis.tools.approval_store import (
+                TIER_HIGH,
+                get_store,
+            )
+
+            action = get_store().queue_action(
+                action_type="tool_call",
+                description=f"Run tool '{tool_name}'",
+                payload={"tool": tool_name, "arguments": params},
+                permission_key=f"tool_call:{tool_name}",
+                tier=TIER_HIGH,
+            )
+            return action.id
+        except Exception as exc:  # noqa: BLE001 - never break the tool loop
+            logger.warning("Could not queue confirmation: %s", exc)
+            return None
 
     @staticmethod
     def _json_safe_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:

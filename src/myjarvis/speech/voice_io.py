@@ -25,6 +25,21 @@ def _rms(data: bytes) -> float:
     return (sum(s * s for s in shorts) / n) ** 0.5
 
 
+def _configured_device(which: str) -> int | None:
+    """Return the configured PortAudio device, or None for the default."""
+    try:
+        from myjarvis.core.config import load_config
+
+        value = getattr(load_config().speech, which, -1)
+    except Exception:  # noqa: BLE001 - a missing config means "default"
+        return None
+    try:
+        index = int(value)
+    except (TypeError, ValueError):
+        return None
+    return None if index < 0 else index
+
+
 def record_until_silence(
     *,
     sample_rate: int = _SAMPLE_RATE,
@@ -32,6 +47,7 @@ def record_until_silence(
     silence_seconds: float = _SILENCE_SECONDS,
     startup_silence_seconds: float = _STARTUP_SILENCE_SECONDS,
     max_seconds: float = _MAX_RECORD_SECONDS,
+    device: int | None = None,
 ) -> bytes:
     """Record from the default microphone until silence is detected.
 
@@ -60,6 +76,7 @@ def record_until_silence(
         channels=_CHANNELS,
         dtype="int16",
         blocksize=_CHUNK,
+        device=device if device is not None else _configured_device("input_device"),
     ) as stream:
         for _ in range(max_chunks):
             raw, _ = stream.read(_CHUNK)
@@ -90,7 +107,9 @@ def _frames_to_wav(frames: list[bytes], sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
-def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
+def play_wav(
+    audio: bytes, sample_rate: int = 24000, device: int | None = None
+) -> None:
     """Play raw WAV bytes through the default output device.
 
     If the bytes are a valid WAV file, sample rate is read from the header;
@@ -119,7 +138,11 @@ def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
         )
         sr = sample_rate
 
-    sd.play(data, sr)
+    sd.play(
+        data,
+        sr,
+        device=device if device is not None else _configured_device("output_device"),
+    )
     sd.wait()
 
 

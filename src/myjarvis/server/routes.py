@@ -234,12 +234,21 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     min_score=config.memory.context_min_score,
                     max_context_tokens=config.memory.context_max_tokens,
                 )
+                # AI Priming: fixed notes from <config-dir>/priming that match
+                # the request. A missing folder is a no-op.
+                try:
+                    from myjarvis.memory.priming import load_priming
+
+                    priming = load_priming(query_text, config=config)
+                except Exception:
+                    priming = ""
                 enriched = inject_context(
                     query_text,
                     messages,
                     memory_backend,
                     config=ctx_cfg,
                     facts=facts,
+                    priming=priming,
                 )
                 # Rebuild after identity/context merging so downstream engine
                 # adapters always receive exactly one system message.
@@ -1123,58 +1132,91 @@ async def _handle_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
-        try:
-            # Cloud models → direct cloud API (reads keys from disk).
-            # Local models → engine.stream() first so mock engines work in
-            # tests.  Fall back to stream_local() only when the engine would
-            # mis-route the request to a cloud backend (MultiEngine routing
-            # confusion), which is detected by checking the routed engine's
-            # is_cloud attribute.
-            if use_cloud:
-                token_iter = stream_cloud(
-                    model, messages, req.temperature, req.max_tokens
+        def _iter_for(candidate: str):
+            """Pick the token source for one model: cloud API or local engine."""
+            if _uses_direct_cloud_router(engine, candidate):
+                return stream_cloud(
+                    candidate, messages, req.temperature, req.max_tokens
                 )
-            else:
-                # Use engine.stream() by default (preserves mock-engine
-                # compatibility in tests).  Only fall back to stream_local()
-                # when a real MultiEngine would mis-route the local model to a
-                # cloud backend — detected via isinstance so mocks are not
-                # accidentally matched.
-                _use_local_fallback = False
-                try:
-                    from myjarvis.engine.multi import MultiEngine
+            _use_local_fallback = False
+            try:
+                from myjarvis.engine.multi import MultiEngine
 
-                    _inner = getattr(engine, "_inner", engine)
-                    if isinstance(_inner, MultiEngine):
-                        _routed = _inner._engine_for(model)
-                        if _routed is not None and getattr(_routed, "is_cloud", False):
-                            _use_local_fallback = True
-                except Exception:
-                    pass
-                if _use_local_fallback:
-                    actual_telemetry_engine = "ollama"
-                    token_iter = stream_local(
-                        model, messages, req.temperature, req.max_tokens
-                    )
-                else:
-                    token_iter = engine.stream(
-                        messages,
-                        model=model,
-                        temperature=req.temperature,
-                        max_tokens=req.max_tokens,
-                    )
-            async for token in token_iter:
-                full_content += token
-                chunk = ChatCompletionChunk(
-                    id=chunk_id,
-                    model=model,
-                    choices=[
-                        StreamChoice(
-                            delta=DeltaMessage(content=token),
-                        )
-                    ],
+                _inner = getattr(engine, "_inner", engine)
+                if isinstance(_inner, MultiEngine):
+                    _routed = _inner._engine_for(candidate)
+                    if _routed is not None and getattr(_routed, "is_cloud", False):
+                        _use_local_fallback = True
+            except Exception:
+                pass
+            if _use_local_fallback:
+                return stream_local(
+                    candidate, messages, req.temperature, req.max_tokens
                 )
-                yield f"data: {chunk.model_dump_json()}\n\n"
+            return engine.stream(
+                messages,
+                model=candidate,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+            )
+
+        try:
+            # Model ladder: try the chosen model, then the configured
+            # fallbacks, as long as no text has been sent to the user yet.
+            from myjarvis.core.model_ladder import model_ladder
+
+            ladder = model_ladder(app_config, model)
+            for candidate in ladder:
+                if _uses_direct_cloud_router(engine, candidate):
+                    actual_telemetry_engine = telemetry_engine
+                elif candidate == model and use_cloud:
+                    actual_telemetry_engine = telemetry_engine
+                else:
+                    # The MultiEngine safety path may deliberately bypass a
+                    # cloud-routed model to the local engine; report that as
+                    # "ollama" so telemetry follows the backend that produced
+                    # the tokens.
+                    _local_fallback = False
+                    try:
+                        from myjarvis.engine.multi import MultiEngine
+
+                        _inner = getattr(engine, "_inner", engine)
+                        if isinstance(_inner, MultiEngine):
+                            _routed = _inner._engine_for(candidate)
+                            if _routed is not None and getattr(
+                                _routed, "is_cloud", False
+                            ):
+                                _local_fallback = True
+                    except Exception:
+                        pass
+                    if _local_fallback:
+                        actual_telemetry_engine = "ollama"
+                    else:
+                        actual_telemetry_engine = (
+                            _engine_key_for_model(engine, candidate) or "ollama"
+                        )
+                try:
+                    async for token in _iter_for(candidate):
+                        full_content += token
+                        chunk = ChatCompletionChunk(
+                            id=chunk_id,
+                            model=model,
+                            choices=[
+                                StreamChoice(
+                                    delta=DeltaMessage(content=token),
+                                )
+                            ],
+                        )
+                        yield f"data: {chunk.model_dump_json()}\n\n"
+                    break
+                except Exception as ladder_exc:
+                    if full_content or candidate == ladder[-1]:
+                        raise
+                    logging.getLogger("myjarvis.server").warning(
+                        "Model %s failed (%s); trying the next fallback",
+                        candidate,
+                        ladder_exc,
+                    )
         except Exception as exc:
             # Surface errors as a content chunk so the frontend can
             # display them instead of silently failing.
@@ -1275,11 +1317,15 @@ async def list_models(request: Request) -> ModelListResponse:
     # Fall back to direct Ollama query only when the engine returns nothing.
     engine = request.app.state.engine
     all_ids = await asyncio.to_thread(engine.list_models)
+    # Ollama serves registry tags that contain a slash, e.g.
+    # "nanbeige/Nanbeige4.3-3B:q4_k_m". get_provider() guesses "openrouter"
+    # for any such name, so is_cloud_model() alone hid installed local models
+    # from the picker. Keep whatever the configured Ollama engine advertises.
     model_ids = [
         m
         for m in all_ids
         if not is_cloud_model(m)
-        or _engine_key_for_model(engine, m) in ("litellm", "uzu")
+        or _engine_key_for_model(engine, m) in ("litellm", "uzu", "ollama")
     ]
     if not model_ids:
         model_ids = await list_local_models()
@@ -1446,6 +1492,559 @@ async def reload_cloud_engine(request: Request):
         request.app.state.engine_name = "multi"
 
     return {"status": "ok", "message": "Cloud engine reloaded"}
+
+
+def _build_copilot_engine(config):
+    """Build the GitHub Copilot (``uzu``) engine from saved credentials.
+
+    The token lives in the credential store (``UZU_API_KEY``), never in the
+    repo. ``UZU_HOST`` may override the host from ``config.toml``.
+    """
+    from myjarvis.core.credentials import get_tool_credential
+    from myjarvis.engine.openai_compat_engines import UzuEngine
+
+    host = get_tool_credential("copilot", "UZU_HOST") or (
+        getattr(config.engine.uzu, "host", "") or None
+    )
+    api_key = get_tool_credential("copilot", "UZU_API_KEY") or None
+    return UzuEngine(host=host, api_key=api_key)
+
+
+@router.get("/v1/copilot/models")
+async def copilot_models(request: Request):
+    """List the models the GitHub Copilot endpoint serves for the saved key.
+
+    Used by Settings so the user can pick a Copilot model. Never returns the
+    token itself.
+    """
+    engine = _build_copilot_engine(request.app.state.config)
+    try:
+        models = engine.list_models()
+    finally:
+        engine.close()
+    return {
+        "host": engine._host,
+        "configured": bool(engine._api_key),
+        "models": models,
+    }
+
+
+@router.post("/v1/copilot/reload")
+async def reload_copilot_engine(request: Request):
+    """Swap in a fresh Copilot engine so a saved token takes effect at once."""
+    from myjarvis.engine.multi import MultiEngine
+
+    engine = _build_copilot_engine(request.app.state.config)
+    if not engine.health():
+        engine.close()
+        return {
+            "status": "unavailable",
+            "message": "Copilot endpoint is not reachable with the saved key",
+        }
+
+    outer = request.app.state.engine
+    inner = getattr(outer, "_inner", outer)
+    if isinstance(inner, MultiEngine):
+        others = [(k, e) for k, e in inner._engines if k != "uzu"]
+        inner._engines = [("uzu", engine), *others]
+        inner._refresh_map()
+    else:
+        engine_name = getattr(request.app.state, "engine_name", "local")
+        new_multi = MultiEngine([("uzu", engine), (engine_name, inner)])
+        if hasattr(outer, "_inner"):
+            outer._inner = new_multi
+        else:
+            request.app.state.engine = new_multi
+        request.app.state.engine_name = "multi"
+
+    return {"status": "ok", "models": engine.list_models()}
+
+
+@router.get("/v1/home-assistant/status")
+async def home_assistant_status(request: Request):
+    """Report Home Assistant MCP connection state and discovered tools."""
+    from myjarvis.core.credentials import get_tool_credential
+
+    url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+    configured = bool(url and token)
+    tools: list[str] = []
+    message = ""
+    if configured:
+        try:
+            from myjarvis.mcp.client import MCPClient
+            from myjarvis.mcp.transport import StreamableHTTPTransport
+            from myjarvis.tools.mcp_adapter import MCPToolProvider
+
+            transport = StreamableHTTPTransport(
+                url=f"{str(url).rstrip('/')}/api/mcp", token=token, verify=verify
+            )
+            client = MCPClient(transport)
+            client.initialize()
+            provider = MCPToolProvider(client)
+            discovered = provider.discover()
+            tools = [t.spec.name for t in discovered]
+            client.close()
+        except Exception as exc:
+            message = str(exc)
+    else:
+        message = "Home Assistant URL and token are not configured."
+    return {
+        "configured": configured,
+        "url": url or "",
+        "verify": verify,
+        "tools": tools,
+        "tool_count": len(tools),
+        "message": message,
+        "connected": configured and len(tools) > 0 and not message,
+    }
+
+
+@router.post("/v1/home-assistant/reload")
+async def reload_home_assistant(request: Request):
+    """Re-discover Home Assistant MCP tools after credentials change."""
+    # Invalidate cached MCP tools so the agent picks up the new connection.
+    try:
+        with request.app.state._mcp_discovery_lock:
+            request.app.state._mcp_tools_cache = None
+            clients = list(getattr(request.app.state, "_mcp_clients", []) or [])
+            request.app.state._mcp_clients = []
+        for c in clients:
+            try:
+                c.close()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    status = await home_assistant_status(request)
+    # Trigger a full re-discovery so the cache is warm for the next chat.
+    try:
+        from myjarvis.server.agent_manager_routes import _get_mcp_tools
+
+        _get_mcp_tools(request.app.state)
+    except Exception:
+        pass
+    return status
+
+
+@router.get("/v1/home-assistant/cameras")
+async def home_assistant_cameras(request: Request):
+    """List Home Assistant camera entities (for the Cameras page)."""
+    from myjarvis.core.credentials import get_tool_credential
+
+    url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+    if not (url and token):
+        raise HTTPException(status_code=400, detail="Home Assistant not configured")
+
+    def _fetch():
+        import requests
+        import urllib3
+        if not verify:
+            urllib3.disable_warnings()
+        r = requests.get(
+            f"{str(url).rstrip('/')}/api/states",
+            headers={"Authorization": f"Bearer {token}"},
+            verify=verify,
+            timeout=20,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    import asyncio
+    states = await asyncio.to_thread(_fetch)
+    cameras = []
+    for s in states or []:
+        eid = s.get("entity_id", "")
+        if not eid.startswith("camera."):
+            continue
+        attrs = s.get("attributes") or {}
+        state = s.get("state")
+        sf = attrs.get("supported_features")
+        supported = state not in ("unavailable", "unknown") and sf not in (None, 0)
+        cameras.append({
+            "entity_id": eid,
+            "name": attrs.get("friendly_name") or eid,
+            "state": state,
+            "supported_features": sf,
+            "supported": supported,
+        })
+    cameras.sort(key=lambda c: c["name"].lower())
+    return {"cameras": cameras, "count": len(cameras)}
+
+
+@router.get("/v1/home-assistant/camera/{entity_id:path}/snapshot")
+async def home_assistant_camera_snapshot(entity_id: str, request: Request):
+    """Proxy a single camera snapshot image from Home Assistant."""
+    from fastapi.responses import Response
+    from myjarvis.core.credentials import get_tool_credential
+
+    url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+    if not (url and token):
+        raise HTTPException(status_code=400, detail="Home Assistant not configured")
+
+    def _fetch():
+        import requests
+        import urllib3
+        if not verify:
+            urllib3.disable_warnings()
+        r = requests.get(
+            f"{str(url).rstrip('/')}/api/camera_proxy/{entity_id}",
+            headers={"Authorization": f"Bearer {token}"},
+            verify=verify,
+            timeout=20,
+        )
+        r.raise_for_status()
+        ctype = r.headers.get("content-type", "image/jpeg")
+        return r.content, ctype
+
+    import asyncio
+    try:
+        content, ctype = await asyncio.to_thread(_fetch)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Snapshot failed: {exc}")
+    return Response(content=content, media_type=ctype)
+
+
+# ---------------------------------------------------------------------------
+# Combined camera management (HA selection + direct brand cameras)
+# ---------------------------------------------------------------------------
+
+import json as _json
+import uuid as _uuid
+from pathlib import Path as _Path
+
+
+def _cameras_config_path() -> _Path:
+    from myjarvis.core.config import DEFAULT_CONFIG_DIR
+
+    return _Path(DEFAULT_CONFIG_DIR) / "cameras.json"
+
+
+_HA_DOMAINS = ("camera", "light", "media_player", "switch", "climate", "cover", "fan", "lock")
+
+
+def _load_cameras_config() -> dict:
+    p = _cameras_config_path()
+    if not p.exists():
+        return {"ha_selected": None, "direct": [], "selections": {d: None for d in _HA_DOMAINS}}
+    try:
+        data = _json.loads(p.read_text())
+    except Exception:
+        return {"ha_selected": None, "direct": [], "selections": {d: None for d in _HA_DOMAINS}}
+    if not isinstance(data, dict):
+        return {"ha_selected": None, "direct": [], "selections": {d: None for d in _HA_DOMAINS}}
+    data.setdefault("ha_selected", None)
+    data.setdefault("direct", [])
+    if not isinstance(data["direct"], list):
+        data["direct"] = []
+    sel = data.get("selections")
+    if not isinstance(sel, dict):
+        sel = {}
+    # migrate legacy ha_selected -> selections.camera
+    if "camera" not in sel:
+        sel["camera"] = data.get("ha_selected")
+    for d in _HA_DOMAINS:
+        sel.setdefault(d, None)
+    data["selections"] = sel
+    return data
+
+
+def _save_cameras_config(data: dict) -> None:
+    p = _cameras_config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(_json.dumps(data, indent=2))
+
+
+@router.get("/v1/cameras")
+async def list_cameras(request: Request):
+    """Combined list of selected HA cameras and directly added cameras."""
+    from myjarvis.core.credentials import get_tool_credential
+
+    cfg = _load_cameras_config()
+    sel = cfg.get("selections") or {}
+    ha_selected = sel.get("camera", cfg.get("ha_selected"))  # None = all
+    direct = cfg.get("direct") or []
+
+    url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+
+    cameras = []
+    # HA cameras
+    if url and token:
+        def _fetch_states():
+            import requests
+            import urllib3
+            if not verify:
+                urllib3.disable_warnings()
+            r = requests.get(
+                f"{str(url).rstrip('/')}/api/states",
+                headers={"Authorization": f"Bearer {token}"},
+                verify=verify,
+                timeout=20,
+            )
+            r.raise_for_status()
+            return r.json()
+
+        import asyncio
+        try:
+            states = await asyncio.to_thread(_fetch_states)
+            for s in states or []:
+                eid = s.get("entity_id", "")
+                if not eid.startswith("camera."):
+                    continue
+                attrs = s.get("attributes") or {}
+                state = s.get("state")
+                sf = attrs.get("supported_features")
+                # Skip cameras without snapshot support (unavailable or no snapshot feature).
+                if state in ("unavailable", "unknown") or sf in (None, 0):
+                    continue
+                if ha_selected is not None and eid not in ha_selected:
+                    continue
+                cameras.append({
+                    "id": f"ha:{eid}",
+                    "name": attrs.get("friendly_name") or eid,
+                    "brand": "home_assistant",
+                    "source": "ha",
+                    "entity_id": eid,
+                    "state": s.get("state"),
+                })
+        except Exception:
+            pass
+
+    # Direct cameras
+    for d in direct:
+        cameras.append({
+            "id": d.get("id"),
+            "name": d.get("name") or d.get("id"),
+            "brand": d.get("brand") or "direct",
+            "source": "direct",
+            "url": d.get("url"),
+            "state": "idle",
+        })
+
+    cameras.sort(key=lambda c: (c.get("name") or "").lower())
+    return {"cameras": cameras, "count": len(cameras)}
+
+
+@router.get("/v1/cameras/ha-selection")
+async def get_ha_camera_selection(request: Request):
+    cfg = _load_cameras_config()
+    sel = cfg.get("selections") or {}
+    ids = sel.get("camera", cfg.get("ha_selected"))
+    return {"entity_ids": ids}  # None means all
+
+
+@router.put("/v1/cameras/ha-selection")
+async def set_ha_camera_selection(request: Request):
+    body = await request.json()
+    ids = body.get("entity_ids")
+    if ids is not None and not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="entity_ids must be a list or null")
+    cfg = _load_cameras_config()
+    cfg["ha_selected"] = ids
+    cfg.setdefault("selections", {})["camera"] = ids
+    _save_cameras_config(cfg)
+    return {"entity_ids": cfg["ha_selected"]}
+
+
+@router.get("/v1/home-assistant/entities/{domain}")
+async def home_assistant_entities(domain: str, request: Request):
+    """List Home Assistant entities for a domain (camera, light, media_player)."""
+    from myjarvis.core.credentials import get_tool_credential
+
+    if domain not in _HA_DOMAINS:
+        raise HTTPException(status_code=400, detail="Unsupported domain")
+    prefix = f"{domain}."
+
+    url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+    token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+    verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+    verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+    if not (url and token):
+        raise HTTPException(status_code=400, detail="Home Assistant not configured")
+
+    def _fetch():
+        import requests
+        import urllib3
+        if not verify:
+            urllib3.disable_warnings()
+        r = requests.get(
+            f"{str(url).rstrip('/')}/api/states",
+            headers={"Authorization": f"Bearer {token}"},
+            verify=verify,
+            timeout=20,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    import asyncio
+    states = await asyncio.to_thread(_fetch)
+    items = []
+    for s in states or []:
+        eid = s.get("entity_id", "")
+        if not eid.startswith(prefix):
+            continue
+        attrs = s.get("attributes") or {}
+        state = s.get("state")
+        sf = attrs.get("supported_features")
+        supported = True
+        if domain == "camera":
+            supported = state not in ("unavailable", "unknown") and sf not in (None, 0)
+        items.append({
+            "entity_id": eid,
+            "name": attrs.get("friendly_name") or eid,
+            "state": state,
+            "supported_features": sf,
+            "supported": supported,
+        })
+    items.sort(key=lambda c: (c.get("name") or "").lower())
+    return {"entities": items, "count": len(items)}
+
+
+@router.get("/v1/ha-selection/{domain}")
+async def get_ha_selection(domain: str, request: Request):
+    if domain not in _HA_DOMAINS:
+        raise HTTPException(status_code=400, detail="Unsupported domain")
+    cfg = _load_cameras_config()
+    sel = cfg.get("selections") or {}
+    ids = sel.get(domain)
+    if domain == "camera" and ids is None and "ha_selected" in cfg and cfg.get("ha_selected") is not None:
+        ids = cfg.get("ha_selected")
+    return {"entity_ids": ids}  # None means all
+
+
+@router.put("/v1/ha-selection/{domain}")
+async def set_ha_selection(domain: str, request: Request):
+    if domain not in _HA_DOMAINS:
+        raise HTTPException(status_code=400, detail="Unsupported domain")
+    body = await request.json()
+    ids = body.get("entity_ids")
+    if ids is not None and not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="entity_ids must be a list or null")
+    cfg = _load_cameras_config()
+    cfg.setdefault("selections", {})[domain] = ids
+    if domain == "camera":
+        cfg["ha_selected"] = ids
+    _save_cameras_config(cfg)
+    return {"entity_ids": cfg["selections"][domain]}
+
+
+@router.post("/v1/cameras")
+async def add_camera(request: Request):
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    brand = (body.get("brand") or "generic").strip()
+    url = (body.get("url") or "").strip()
+    if not (name and url):
+        raise HTTPException(status_code=400, detail="name and url are required")
+    entry = {
+        "id": f"direct:{_uuid.uuid4()}",
+        "name": name,
+        "brand": brand,
+        "url": url,
+        "username": body.get("username") or "",
+        "password": body.get("password") or "",
+        "verify_ssl": bool(body.get("verify_ssl", True)),
+    }
+    cfg = _load_cameras_config()
+    cfg.setdefault("direct", []).append(entry)
+    _save_cameras_config(cfg)
+    return entry
+
+
+@router.delete("/v1/cameras/{camera_id:path}")
+async def delete_camera(camera_id: str, request: Request):
+    if not camera_id.startswith("direct:"):
+        raise HTTPException(status_code=400, detail="Only direct cameras can be deleted")
+    cfg = _load_cameras_config()
+    before = len(cfg.get("direct") or [])
+    cfg["direct"] = [d for d in (cfg.get("direct") or []) if d.get("id") != camera_id]
+    if len(cfg["direct"]) == before:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    _save_cameras_config(cfg)
+    return {"deleted": camera_id}
+
+
+@router.get("/v1/cameras/{camera_id:path}/snapshot")
+async def camera_snapshot(camera_id: str, request: Request):
+    """Proxy a snapshot for any combined camera."""
+    from fastapi.responses import Response
+
+    if camera_id.startswith("ha:"):
+        entity_id = camera_id[3:]
+        # reuse HA snapshot logic
+        from myjarvis.core.credentials import get_tool_credential
+        url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+        token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+        verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+        verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+        if not (url and token):
+            raise HTTPException(status_code=400, detail="Home Assistant not configured")
+
+        def _fetch():
+            import requests
+            import urllib3
+            if not verify:
+                urllib3.disable_warnings()
+            r = requests.get(
+                f"{str(url).rstrip('/')}/api/camera_proxy/{entity_id}",
+                headers={"Authorization": f"Bearer {token}"},
+                verify=verify,
+                timeout=20,
+            )
+            r.raise_for_status()
+            ctype = r.headers.get("content-type", "image/jpeg")
+            return r.content, ctype
+
+        import asyncio
+        try:
+            content, ctype = await asyncio.to_thread(_fetch)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Snapshot failed: {exc}")
+        return Response(content=content, media_type=ctype)
+
+    # direct
+    cfg = _load_cameras_config()
+    entry = next((d for d in (cfg.get("direct") or []) if d.get("id") == camera_id), None)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+
+    def _fetch():
+        import requests
+        import urllib3
+        verify = bool(entry.get("verify_ssl", True))
+        if not verify:
+            urllib3.disable_warnings()
+        auth = None
+        if entry.get("username"):
+            auth = (entry["username"], entry.get("password") or "")
+        r = requests.get(
+            entry["url"],
+            auth=auth,
+            verify=verify,
+            timeout=20,
+        )
+        r.raise_for_status()
+        ctype = r.headers.get("content-type", "image/jpeg")
+        return r.content, ctype
+
+    import asyncio
+    try:
+        content, ctype = await asyncio.to_thread(_fetch)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Snapshot failed: {exc}")
+    return Response(content=content, media_type=ctype)
 
 
 @router.get("/v1/savings")
@@ -1628,3 +2227,37 @@ async def security_scan():
 
 
 __all__ = ["router"]
+
+@router.post("/v1/ollama/generate")
+async def ollama_generate(request: Request) -> dict:
+    """Proxy Ollama's /api/generate so the browser avoids CORS."""
+    import httpx
+    import os
+
+    host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    body = await request.json()
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            resp = await client.post(f"{host}/api/generate", json=body)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {}
+
+
+
+
+@router.get("/v1/ollama/tags")
+async def ollama_tags() -> dict:
+    """Proxy Ollama's /api/tags so the browser avoids CORS."""
+    import httpx
+    import os
+
+    host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(f"{host}/api/tags")
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"models": []}

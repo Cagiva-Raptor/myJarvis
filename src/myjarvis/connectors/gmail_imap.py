@@ -143,6 +143,21 @@ def _html_to_text(markup: str) -> str:
     return html_lib.unescape(cleaned)
 
 
+def _extract_html_body(msg: email_lib.message.Message) -> str:
+    """Return the raw HTML part of a message, if any."""
+    html = ""
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_maintype() == "multipart" or part.get_filename():
+                continue
+            if part.get_content_type() == "text/html" and not html:
+                html = _part_text(part)
+    else:
+        if msg.get_content_type() == "text/html":
+            html = _part_text(msg)
+    return (html or "").strip()
+
+
 def _message_body_text(msg: email_lib.message.Message) -> str:
     """Return the readable text of a message: plain text first, HTML second."""
     plain = ""
@@ -578,6 +593,28 @@ class GmailIMAPConnector(BaseConnector):
         return ""
 
     @staticmethod
+    def _hierarchy_delimiter(imap: imaplib.IMAP4) -> str:
+        """Return the server's mailbox separator, or "" for a flat layout."""
+        try:
+            status, rows = imap.list()
+        except Exception:  # noqa: BLE001 - only used to build a fallback name
+            return "/"
+        if status != "OK" or not rows:
+            return "/"
+        for row in rows:
+            text = row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
+            match = _LIST_ROW_RE.match(text)
+            if not match:
+                continue
+            delim = match.group("delim")
+            if delim.upper() == "NIL":
+                return ""
+            value = _unquote_imap(delim)
+            if value:
+                return value
+        return "/"
+
+    @staticmethod
     def _move_uid(imap: imaplib.IMAP4, uid: str, target: str) -> bool:
         """Move one message to *target*: COPY, flag \\Deleted, UID EXPUNGE."""
         status, _ = imap.uid("COPY", uid.encode(), _quote_imap(target))
@@ -612,11 +649,24 @@ class GmailIMAPConnector(BaseConnector):
                 # Gmail exposes its archive as the \\All mailbox.
                 target = self._find_special_mailbox(imap, "\\All")
             if not target:
-                status, _ = imap.create(_quote_imap("Archive"))
-                if status != "OK":
+                # one.com only allows folders under INBOX and rejects a
+                # top-level "Archive", so try a child of INBOX first.
+                delim = self._hierarchy_delimiter(imap)
+                candidates: List[str] = []
+                if delim:
+                    candidates.extend(
+                        [f"INBOX{delim}Archive", f"INBOX{delim}Archief"]
+                    )
+                candidates.extend(["Archive", "Archief"])
+                for name in candidates:
+                    status, _ = imap.create(_quote_imap(name))
+                    if status == "OK":
+                        target = name
+                        logger.info("IMAP created archive mailbox %s", name)
+                        break
+                if not target:
                     logger.error("IMAP archive mailbox missing and CREATE failed")
                     return False
-                target = "Archive"
             return self._move_uid(imap, uid, target)
         except Exception as exc:  # noqa: BLE001
             logger.error("IMAP archive failed: %s", exc)
@@ -644,6 +694,7 @@ class GmailIMAPConnector(BaseConnector):
             uids = list(data[0].split()) if data and data[0] else []
             newest = list(reversed(uids))[: max(1, limit)]
             headers = self._fetch_headers(imap, newest, fields)
+            structures = self._fetch_bodystructures(imap, newest)
 
             items = []
             for uid_bytes in newest:
@@ -671,6 +722,7 @@ class GmailIMAPConnector(BaseConnector):
                             message.get("List-Unsubscribe-Post", "")
                         ),
                         "precedence": _decode_header(message.get("Precedence", "")),
+                        "has_attachments": bool(structures.get(uid_text, False)),
                     }
                 )
             return {
@@ -709,6 +761,7 @@ class GmailIMAPConnector(BaseConnector):
                 "to": _decode_header(message.get("To", "")),
                 "date": _decode_header(message.get("Date", "")),
                 "body": _message_body_text(message),
+                "body_html": _extract_html_body(message),
             }
         finally:
             self._close_imap(imap)
@@ -756,6 +809,86 @@ class GmailIMAPConnector(BaseConnector):
                     if isinstance(payload, bytes):
                         records[uid_text] = payload
                         break
+        return records
+
+    def _fetch_bodystructures(
+        self, imap: imaplib.IMAP4, uids: List[bytes]
+    ) -> Dict[str, bool]:
+        """Detect which messages carry attachments via BODYSTRUCTURE.
+
+        Read-only and lightweight: only the structure (not the body) is
+        fetched. A part counts as an attachment when its structure mentions
+        a ``filename`` parameter or an ``attachment`` disposition, which
+        mirrors ``email.message.Message.get_filename()``.
+        """
+        records: Dict[str, bool] = {}
+
+        def _detect(text: str) -> bool:
+            low = text.lower()
+            # Only real attachments (Content-Disposition: attachment), not
+            # inline images that happen to carry a filename.
+            return '"attachment"' in low
+
+        for start in range(0, len(uids), 40):
+            chunk = uids[start : start + 40]
+            uid_set = ",".join(
+                uid.decode("ascii", "replace") for uid in chunk
+            )
+            try:
+                status, data = imap.uid(
+                    "FETCH", uid_set, "(UID BODYSTRUCTURE)"
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error("IMAP BODYSTRUCTURE FETCH failed: %s", exc)
+                continue
+            if status != "OK":
+                logger.error("IMAP BODYSTRUCTURE FETCH failed: %s", status)
+                continue
+            for part in data or []:
+                if not isinstance(part, (bytes, bytearray, str)):
+                    continue
+                text = (
+                    part.decode("utf-8", "replace")
+                    if isinstance(part, (bytes, bytearray))
+                    else str(part)
+                )
+                match = _FETCH_UID_RE.search(
+                    part if isinstance(part, bytes) else text.encode("utf-8", "replace")
+                )
+                if not match:
+                    # Fall back to scanning the prefix for a UID token.
+                    m2 = re.search(r"UID (\d+)", text)
+                    if not m2:
+                        continue
+                    uid_text = m2.group(1)
+                else:
+                    uid_text = match.group(1).decode("ascii", "replace")
+                records[uid_text] = _detect(text)
+
+        # Fetch any UID that did not come back in a batch.
+        for uid in uids:
+            uid_text = uid.decode("ascii", "replace")
+            if uid_text in records:
+                continue
+            try:
+                status, data = imap.uid(
+                    "FETCH", uid_text, "(UID BODYSTRUCTURE)"
+                )
+            except Exception:  # noqa: BLE001
+                continue
+            if status != "OK":
+                continue
+            detected = False
+            for part in data or []:
+                if not isinstance(part, (bytes, bytearray, str)):
+                    continue
+                text = (
+                    part.decode("utf-8", "replace")
+                    if isinstance(part, (bytes, bytearray))
+                    else str(part)
+                )
+                detected = _detect(text)
+            records[uid_text] = detected
         return records
 
     def sent_index(self, days: int = 45) -> Optional[List[dict]]:
@@ -979,6 +1112,33 @@ class GmailIMAPConnector(BaseConnector):
         finally:
             self._close_imap(imap)
             self._items_synced = synced
+
+    def fetch_message(self, uid: str) -> email_lib.message.Message:
+        """Return the full RFC822 message for one IMAP UID (read-only).
+
+        Used to read attachments: the sync only stores the text body, so the
+        raw message is fetched again when a tool needs the files it carries.
+        """
+        if not str(uid).strip():
+            raise ValueError("An IMAP UID is required")
+        imap = self._open_imap()
+        try:
+            status, data = imap.uid("FETCH", str(uid).strip().encode(), "(RFC822)")
+            record = next(
+                (
+                    item
+                    for item in data or []
+                    if isinstance(item, tuple)
+                    and len(item) > 1
+                    and isinstance(item[1], bytes)
+                ),
+                None,
+            )
+            if status != "OK" or record is None:
+                raise ValueError(f"Message uid={uid} not found in INBOX")
+            return email_lib.message_from_bytes(record[1])
+        finally:
+            self._close_imap(imap)
 
     def sync_status(self) -> SyncStatus:
         return SyncStatus(

@@ -83,6 +83,7 @@ def format_context(results: List[RetrievalResult]) -> str:
 def build_context_message(
     results: List[RetrievalResult],
     facts: Sequence[Fact] = (),
+    priming: str = "",
 ) -> Message:
     """Create a system message with formatted context."""
     # Defensive filtering here protects direct callers as well as the normal
@@ -91,6 +92,8 @@ def build_context_message(
     facts = _trusted_facts(facts)
     results = _trusted_results(results)
     sections = []
+    if priming.strip():
+        sections.append(priming.strip())
     if facts:
         fact_text = "\n".join(f"- {fact.text}" for fact in facts)
         sections.append(
@@ -145,6 +148,7 @@ def inject_context(
     *,
     config: Optional[ContextConfig] = None,
     facts: Sequence[Fact] = (),
+    priming: str = "",
 ) -> List[Message]:
     """Retrieve relevant context and prepend it to *messages*.
 
@@ -216,7 +220,7 @@ def inject_context(
         truncated.append(r)
         total_tokens += tokens
 
-    if not selected_facts and not truncated:
+    if not selected_facts and not truncated and not priming.strip():
         return messages
 
     # Publish event
@@ -233,7 +237,7 @@ def inject_context(
     )
 
     # Build context message and prepend
-    ctx_msg = build_context_message(truncated, selected_facts)
+    ctx_msg = build_context_message(truncated, selected_facts, priming=priming)
     return _merge_context_message(messages, ctx_msg)
 
 
