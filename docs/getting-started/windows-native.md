@@ -73,7 +73,7 @@ performance on physical Windows ARM hardware.
 
 - Windows 10 1809+ or Windows 11.
 - Python 3.10 – 3.13 (Python 3.14 has no numpy Windows wheels yet —
-  see [#432](https://github.com/my-jarvis/myJarvis/issues/432)).
+  see [#432](https://github.com/Cagiva-Raptor/myJarvis/issues/432)).
 - `git` on PATH.
 - ~5 GB free disk on `%LOCALAPPDATA%`.
 
@@ -128,7 +128,7 @@ Remove:
 powershell -ExecutionPolicy Bypass -File $srv uninstall
 ```
 
-See [`deploy/windows/README.md`](https://github.com/my-jarvis/myJarvis/blob/main/deploy/windows/README.md)
+See [`deploy/windows/README.md`](https://github.com/Cagiva-Raptor/myJarvis/blob/main/deploy/windows/README.md)
 for the LAN-exposed configuration and the parity table against
 systemd / launchd.
 

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { synthesizeSpeech, fetchTtsHealth } from './api';
+import { synthesizeSpeech, fetchTtsHealth, type TtsHealth } from './api';
 import { reportVoiceState } from './voice-signals';
 import { attachVoiceAnalyser } from './voice-level';
 import { applyAudioOutput } from './audio-devices';
@@ -43,6 +43,8 @@ export interface TtsStore {
   errorId: string | null;
   /** null until the health probe has answered. */
   available: boolean | null;
+  /** Last health answer, including the active backend and its voice. */
+  health: TtsHealth | null;
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
   speak: (id: string, text: string, opts?: SpeakOptions) => Promise<void>;
@@ -139,17 +141,18 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
   error: null,
   errorId: null,
   available: null,
+  health: null,
   autoSpokenId: null,
 
   ensureHealth: () => {
     if (healthProbe) return healthProbe;
     healthProbe = fetchTtsHealth()
       .then((health) => {
-        set({ available: health.available });
+        set({ available: health.available, health });
         if (!health.available) healthProbe = null;
       })
       .catch(() => {
-        set({ available: false });
+        set({ available: false, health: null });
         healthProbe = null;
       });
     return healthProbe;
@@ -236,6 +239,7 @@ export function __resetTtsForTests(): void {
     error: null,
     errorId: null,
     available: null,
+    health: null,
     autoSpokenId: null,
   });
 }

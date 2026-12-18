@@ -7,7 +7,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import wave
+from array import array
 from pathlib import Path
 from typing import List, Optional
 
@@ -52,6 +55,63 @@ _MODEL_DIRS = (
     Path.home() / "whisper.cpp" / "models",
 )
 
+_VAD_MODEL_NAMES = (
+    "ggml-silero-v5.1.2.bin",
+    "ggml-silero-v5.1.2",
+    "silero-v5.1.2.bin",
+)
+
+_MIN_SPEECH_DURATION_SECONDS = 0.25
+_MIN_AUDIO_PEAK = 0.001
+
+# Whisper occasionally invents these credit lines from silence. They are not
+# part of the user's speech; drop them before the prompt is sent.
+_HALLUCINATION_PATTERNS = (
+    re.compile(
+        r"^(?:\(\s*c\s*\)\s*)?"
+        r"(?:ondertiteld\s+door\s+|ondertiteling\s+(?:door|:)\s+)?"
+        r"tv\s+gelderland(?:\s+2021)?\.?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^amara\.org$", re.IGNORECASE),
+    re.compile(
+        r"^(ondertitels|subtitles)\b.*\b(amara\.org|ingediend door)\b.*$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^[\s*.…-]+$"),
+)
+
+
+def _is_hallucination(text: str) -> bool:
+    normalized = re.sub(r"^[\s*_\-]+|[\s*_\-]+$", "", " ".join(text.split()))
+    normalized = " ".join(normalized.split())
+    if not normalized:
+        return False
+    return any(pattern.match(normalized) for pattern in _HALLUCINATION_PATTERNS)
+
+
+def _analyze_wav(wav_path: Path) -> tuple[float, float]:
+    """Return (duration seconds, peak amplitude 0..1) for a 16-bit WAV."""
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            rate = wf.getframerate() or 16000
+            frames = wf.getnframes()
+            width = wf.getsampwidth()
+            raw = wf.readframes(frames)
+        duration = frames / float(rate) if rate > 0 else 0.0
+        if width != 2 or not raw:
+            return duration, 0.0
+        samples = array("h")
+        samples.frombytes(raw)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        if not samples:
+            return duration, 0.0
+        peak = max(abs(min(samples)), abs(max(samples))) / 32768.0
+        return duration, peak
+    except (OSError, wave.Error, ValueError):
+        return 0.0, 0.0
+
 
 @SpeechRegistry.register("whisper-cpp")
 class WhisperCppBackend(SpeechBackend):
@@ -74,6 +134,7 @@ class WhisperCppBackend(SpeechBackend):
         # second pass only; it never overrides a confident detection.
         self._preferred_language = (preferred_language or "").strip().lower() or None
         self._min_confidence = min_confidence
+        self._vad_model = self._resolve_vad_model(self._model_path)
         self._last_error: Optional[str] = None
 
     @staticmethod
@@ -87,6 +148,23 @@ class WhisperCppBackend(SpeechBackend):
         return next(
             (path for path in _BINARY_CANDIDATES if os.access(path, os.X_OK)), None
         )
+
+    @staticmethod
+    def _resolve_vad_model(model_path: Optional[str]) -> Optional[str]:
+        override = os.environ.get("MYJARVIS_WHISPER_VAD_MODEL", "").strip()
+        if override:
+            return override if Path(override).is_file() else None
+        directories = list(_MODEL_DIRS)
+        if model_path:
+            parent = Path(model_path).parent
+            if parent not in directories:
+                directories.insert(0, parent)
+        for directory in directories:
+            for name in _VAD_MODEL_NAMES:
+                candidate = directory / name
+                if candidate.is_file():
+                    return str(candidate)
+        return None
 
     @staticmethod
     def _resolve_model(model_size: str) -> Optional[str]:
@@ -135,6 +213,16 @@ class WhisperCppBackend(SpeechBackend):
             source = Path(tmpdir) / f"input{suffix}"
             source.write_bytes(audio)
             wav_path = self._to_wav(source, Path(tmpdir) / "audio.wav")
+            duration, peak = _analyze_wav(wav_path)
+            if duration < _MIN_SPEECH_DURATION_SECONDS or peak < _MIN_AUDIO_PEAK:
+                self._last_error = None
+                return TranscriptionResult(
+                    text="",
+                    language=language or None,
+                    confidence=None,
+                    duration_seconds=duration,
+                    segments=[],
+                )
 
             if language:
                 text, detected, probability = self._run_once(wav_path, language)
@@ -160,6 +248,10 @@ class WhisperCppBackend(SpeechBackend):
                         detected = self._preferred_language
                         probability = None
 
+        text = text.strip()
+        if _is_hallucination(text):
+            text = ""
+
         self._last_error = None
         return TranscriptionResult(
             text=text,
@@ -182,7 +274,10 @@ class WhisperCppBackend(SpeechBackend):
             "-nt",
             "-l",
             language,
+            "-sns",
         ]
+        if self._vad_model:
+            cmd.extend(["--vad", "-vm", self._vad_model])
         try:
             proc = subprocess.run(
                 cmd,

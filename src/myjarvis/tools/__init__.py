@@ -223,6 +223,11 @@ except ImportError:
     pass
 
 try:
+    import myjarvis.tools.screen_agent  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import myjarvis.tools.status_report  # noqa: F401
 except ImportError:
     pass
@@ -239,6 +244,16 @@ except ImportError:
 
 try:
     import myjarvis.tools.email_read_attachment  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.model_manage  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.batch_tool  # noqa: F401
 except ImportError:
     pass
 

@@ -18,7 +18,7 @@ contribute code to myJarvis.
 ### Clone and Install
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis
 uv sync --extra dev
 ```

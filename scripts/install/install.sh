@@ -13,7 +13,7 @@
 #
 # Environment overrides:
 #   MYJARVIS_HOME        Install dir (default: $HOME/.myjarvis)
-#   MYJARVIS_REPO_URL    git repo URL (default: https://github.com/my-jarvis/myJarvis.git)
+#   MYJARVIS_REPO_URL    git repo URL (default: https://github.com/Cagiva-Raptor/myJarvis.git)
 #   MYJARVIS_FORCE_WSL   Set 1 to force WSL detection (testing)
 
 set -euo pipefail
@@ -63,7 +63,7 @@ myJarvis runs on Windows via WSL2. Two paths:
        curl -fsSL https://my-jarvis.github.io/myJarvis/install.sh | bash
 
   2. Desktop app — download the .exe from the Releases page:
-     https://github.com/my-jarvis/myJarvis/releases
+     https://github.com/Cagiva-Raptor/myJarvis/releases
 
 See the WSL2 install guide for the full walkthrough:
   https://my-jarvis.github.io/myJarvis/getting-started/wsl2/
@@ -230,7 +230,7 @@ fi
 # unset, $XDG_DATA_HOME/myjarvis if XDG_DATA_HOME is set). With nothing set
 # the root is ~/.myjarvis, so existing installs are untouched.
 MYJARVIS_HOME="${MYJARVIS_HOME:-$HOME/.myjarvis}"
-MYJARVIS_REPO_URL="${MYJARVIS_REPO_URL:-https://github.com/my-jarvis/myJarvis.git}"
+MYJARVIS_REPO_URL="${MYJARVIS_REPO_URL:-https://github.com/Cagiva-Raptor/myJarvis.git}"
 SRC_DIR="$MYJARVIS_HOME/src"
 VENV_DIR="$MYJARVIS_HOME/.venv"
 STATE_DIR="$MYJARVIS_HOME/.state"

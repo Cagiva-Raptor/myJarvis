@@ -60,12 +60,22 @@ class ConversationStore:
                     updated_at     INTEGER NOT NULL DEFAULT 0,
                     retention_days INTEGER,
                     messages       TEXT NOT NULL DEFAULT '[]',
-                    synced_at      INTEGER NOT NULL DEFAULT 0
+                    synced_at      INTEGER NOT NULL DEFAULT 0,
+                    language       TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_conversations_updated_at
                     ON conversations (updated_at);
                 """
             )
+            columns = {
+                row["name"]
+                for row in self._db.execute("PRAGMA table_info(conversations)")
+            }
+            if "language" not in columns:
+                self._db.execute(
+                    "ALTER TABLE conversations ADD COLUMN "
+                    "language TEXT NOT NULL DEFAULT ''"
+                )
             self._db.commit()
 
     # -- public API -----------------------------------------------------------
@@ -85,14 +95,16 @@ class ConversationStore:
         retention = record.get("retention_days")
         if retention is not None:
             retention = _validate_retention(retention)
+        language = str(record.get("language") or "").strip().lower()[:8]
 
         with self._lock:
             self._db.execute(
                 """
                 INSERT INTO conversations (
                     id, device_id, device_name, title, model,
-                    created_at, updated_at, retention_days, messages, synced_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, retention_days, messages, synced_at,
+                    language
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_name = excluded.device_name,
@@ -104,7 +116,8 @@ class ConversationStore:
                         excluded.retention_days, conversations.retention_days
                     ),
                     messages = excluded.messages,
-                    synced_at = excluded.synced_at
+                    synced_at = excluded.synced_at,
+                    language = excluded.language
                 WHERE excluded.updated_at >= conversations.updated_at
                 """,
                 (
@@ -118,6 +131,7 @@ class ConversationStore:
                     retention,
                     json.dumps(messages),
                     _now_ms(),
+                    language,
                 ),
             )
             self._db.commit()

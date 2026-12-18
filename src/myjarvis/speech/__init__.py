@@ -3,7 +3,7 @@
 import importlib
 
 # Optional STT backends — each registers itself via @SpeechRegistry.register()
-for _mod in ("faster_whisper", "whisper_cpp", "openai_whisper", "deepgram"):
+for _mod in ("parakeet_cpp", "faster_whisper", "whisper_cpp", "openai_whisper", "deepgram"):
     try:
         importlib.import_module(f".{_mod}", __name__)
     except ImportError:

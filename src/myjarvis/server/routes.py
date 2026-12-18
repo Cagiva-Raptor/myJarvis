@@ -182,7 +182,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     """Handle chat completion requests (streaming and non-streaming)."""
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
-    model = request_body.model
+    from myjarvis.core import runtime_model
+
+    model = runtime_model.resolve_model(request_body.model)
     use_server_agent = (
         agent is not None
         and not request_body.tools
@@ -1746,6 +1748,8 @@ def _load_cameras_config() -> dict:
     data.setdefault("direct", [])
     if not isinstance(data["direct"], list):
         data["direct"] = []
+    if not isinstance(data.get("groups"), list):
+        data["groups"] = []
     sel = data.get("selections")
     if not isinstance(sel, dict):
         sel = {}
@@ -1762,6 +1766,32 @@ def _save_cameras_config(data: dict) -> None:
     p = _cameras_config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(_json.dumps(data, indent=2))
+
+
+def _camera_groups(cfg: dict) -> list[dict]:
+    """Return valid camera groups from the saved config."""
+    groups = []
+    for item in cfg.get("groups") or []:
+        if not isinstance(item, dict):
+            continue
+        gid = str(item.get("id") or "").strip()
+        name = str(item.get("name") or "").strip()
+        raw_ids = item.get("camera_ids") or []
+        if not isinstance(raw_ids, list):
+            continue
+        ids = list(dict.fromkeys(str(x).strip() for x in raw_ids if str(x).strip()))
+        if not gid.startswith("group:") or not name or len(ids) < 2:
+            continue
+        default_id = str(item.get("default_id") or "").strip()
+        if default_id not in ids:
+            default_id = ids[0]
+        groups.append({
+            "id": gid,
+            "name": name,
+            "camera_ids": ids,
+            "default_id": default_id,
+        })
+    return groups
 
 
 @router.get("/v1/cameras")
@@ -1835,6 +1865,57 @@ async def list_cameras(request: Request):
 
     cameras.sort(key=lambda c: (c.get("name") or "").lower())
     return {"cameras": cameras, "count": len(cameras)}
+
+
+@router.get("/v1/cameras/groups")
+async def list_camera_groups(request: Request):
+    """List bundled cameras and the default camera of each bundle."""
+    cfg = _load_cameras_config()
+    return {"groups": _camera_groups(cfg)}
+
+
+@router.put("/v1/cameras/groups")
+async def save_camera_groups(request: Request):
+    """Replace the camera bundles."""
+    body = await request.json()
+    raw_groups = body.get("groups")
+    if not isinstance(raw_groups, list):
+        raise HTTPException(status_code=400, detail="groups must be a list")
+    groups = []
+    used_cameras: set[str] = set()
+    seen_ids: set[str] = set()
+    for item in raw_groups:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="Each group must be an object")
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Group name is required")
+        raw_ids = item.get("camera_ids")
+        if not isinstance(raw_ids, list):
+            raise HTTPException(status_code=400, detail="camera_ids must be a list")
+        ids = list(dict.fromkeys(str(x).strip() for x in raw_ids if str(x).strip()))
+        if len(ids) < 2:
+            raise HTTPException(status_code=400, detail="A group needs at least two cameras")
+        if used_cameras.intersection(ids):
+            raise HTTPException(status_code=400, detail="A camera can only be in one group")
+        used_cameras.update(ids)
+        gid = str(item.get("id") or "").strip()
+        if not gid.startswith("group:") or gid in seen_ids:
+            gid = f"group:{_uuid.uuid4()}"
+        seen_ids.add(gid)
+        default_id = str(item.get("default_id") or "").strip()
+        if default_id not in ids:
+            default_id = ids[0]
+        groups.append({
+            "id": gid,
+            "name": name,
+            "camera_ids": ids,
+            "default_id": default_id,
+        })
+    cfg = _load_cameras_config()
+    cfg["groups"] = groups
+    _save_cameras_config(cfg)
+    return {"groups": groups}
 
 
 @router.get("/v1/cameras/ha-selection")
@@ -1972,6 +2053,17 @@ async def delete_camera(camera_id: str, request: Request):
     cfg["direct"] = [d for d in (cfg.get("direct") or []) if d.get("id") != camera_id]
     if len(cfg["direct"]) == before:
         raise HTTPException(status_code=404, detail="Camera not found")
+    next_groups = []
+    for group in _camera_groups(cfg):
+        remaining = [cid for cid in group["camera_ids"] if cid != camera_id]
+        if len(remaining) < 2:
+            continue
+        next_groups.append({
+            **group,
+            "camera_ids": remaining,
+            "default_id": group["default_id"] if group["default_id"] in remaining else remaining[0],
+        })
+    cfg["groups"] = next_groups
     _save_cameras_config(cfg)
     return {"deleted": camera_id}
 
@@ -2045,6 +2137,122 @@ async def camera_snapshot(camera_id: str, request: Request):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Snapshot failed: {exc}")
     return Response(content=content, media_type=ctype)
+
+
+@router.get("/v1/cameras/{camera_id:path}/stream")
+async def camera_stream(camera_id: str, request: Request, single: bool = False):
+    """Proxy a live camera stream (MJPEG) or snapshot URL for the enlarged view.
+
+    With ``?single=1`` the server returns one JPEG frame instead of an endless
+    stream. The Tauri app uses this because its webview cannot read streaming
+    fetch responses.
+    """
+    import httpx
+    from starlette.responses import StreamingResponse
+
+    headers: dict[str, str] = {}
+    auth = None
+    verify = True
+    if camera_id.startswith("ha:"):
+        entity_id = camera_id[3:]
+        from myjarvis.core.credentials import get_tool_credential
+        url = get_tool_credential("home_assistant", "HOME_ASSISTANT_URL")
+        token = get_tool_credential("home_assistant", "HOME_ASSISTANT_TOKEN")
+        verify_raw = get_tool_credential("home_assistant", "HOME_ASSISTANT_VERIFY_SSL")
+        verify = str(verify_raw).strip().lower() not in ("false", "0", "no", "off") if verify_raw is not None else True
+        if not (url and token):
+            raise HTTPException(status_code=400, detail="Home Assistant not configured")
+        target = f"{str(url).rstrip('/')}/api/camera_proxy_stream/{entity_id}"
+        headers = {"Authorization": f"Bearer {token}"}
+    else:
+        cfg = _load_cameras_config()
+        entry = next((d for d in (cfg.get("direct") or []) if d.get("id") == camera_id), None)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        target = str(entry.get("url") or "")
+        if not target:
+            raise HTTPException(status_code=400, detail="Camera URL is empty")
+        verify = bool(entry.get("verify_ssl", True))
+        if entry.get("username"):
+            auth = (entry["username"], entry.get("password") or "")
+
+    client = httpx.AsyncClient(
+        verify=verify,
+        auth=auth,
+        follow_redirects=True,
+        timeout=httpx.Timeout(connect=15.0, read=None, write=30.0, pool=15.0),
+    )
+    try:
+        upstream = await client.send(client.build_request("GET", target, headers=headers), stream=True)
+    except Exception as exc:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Camera stream failed: {exc}")
+    if upstream.status_code >= 400:
+        status = upstream.status_code
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Camera stream failed: HTTP {status}")
+
+    ctype = upstream.headers.get("content-type", "image/jpeg")
+
+    if single:
+        import asyncio
+
+        from fastapi.responses import Response
+
+        is_multipart = "multipart" in ctype.lower()
+        try:
+            if is_multipart:
+                buf = bytearray()
+
+                async def _first_frame() -> bytes:
+                    async for chunk in upstream.aiter_bytes():
+                        buf.extend(chunk)
+                        start = buf.find(b"\xff\xd8")
+                        if start != -1:
+                            end = buf.find(b"\xff\xd9", start + 2)
+                            if end != -1:
+                                return bytes(buf[start : end + 2])
+                        if len(buf) > 8_000_000:
+                            break
+                    return bytes(buf)
+
+                frame = await asyncio.wait_for(_first_frame(), timeout=12.0)
+            else:
+                parts = []
+                total = 0
+                async for chunk in upstream.aiter_bytes():
+                    parts.append(chunk)
+                    total += len(chunk)
+                    if total > 10_000_000:
+                        break
+                frame = b"".join(parts)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Camera snapshot failed: {exc}") from exc
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+        return Response(
+            content=frame,
+            media_type="image/jpeg" if is_multipart else ctype,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _body():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        except Exception:
+            pass
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _body(),
+        media_type=ctype,
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/v1/savings")
@@ -2126,6 +2334,242 @@ async def reset_telemetry():
     return {"status": "ok", "records_cleared": count}
 
 
+@router.get("/v1/server/memory")
+async def server_memory():
+    """Return live memory usage of the machine running Jarvis."""
+    try:
+        import psutil
+
+        vm = psutil.virtual_memory()
+        total = int(vm.total)
+        available = int(vm.available)
+        used = max(0, total - available)
+        if total <= 0:
+            return {"available": False, "reason": "no_data"}
+        return {
+            "available": True,
+            "mem_pct": round(used / total * 100, 1),
+            "used_bytes": used,
+            "total_bytes": total,
+            "available_bytes": available,
+        }
+    except Exception as exc:  # noqa: BLE001 — the HUD should simply hide the ring
+        return {"available": False, "reason": str(exc)}
+
+
+def _collect_server_stats() -> dict:
+    """Collect CPU, memory and top processes (htop-style) for the Server view."""
+    import os
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    import psutil
+
+    vm = psutil.virtual_memory()
+    total = int(vm.total)
+    available = int(vm.available)
+    used = max(0, total - available)
+    cpu_pct = psutil.cpu_percent(interval=0.15)
+    try:
+        load_avg = [round(v, 2) for v in os.getloadavg()]
+    except OSError:
+        load_avg = []
+    swap = psutil.swap_memory()
+
+    processes: list[dict] = []
+    try:
+        out = subprocess.run(
+            ["ps", "-Ao", "pid=,user=,%cpu=,%mem=,rss=,comm="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout
+        for line in out.splitlines():
+            parts = line.strip().split(None, 5)
+            if len(parts) < 6:
+                continue
+            try:
+                pid = int(parts[0])
+                cpu = float(parts[2])
+                mem = float(parts[3])
+                rss = int(parts[4]) * 1024
+            except ValueError:
+                continue
+            command = parts[5].strip()
+            processes.append(
+                {
+                    "pid": pid,
+                    "user": parts[1],
+                    "cpu_pct": round(cpu, 1),
+                    "mem_pct": round(mem, 1),
+                    "rss_bytes": rss,
+                    "name": os.path.basename(command) or command,
+                    "command": command,
+                }
+            )
+    except Exception:
+        processes = []
+    if not processes:
+        for proc in psutil.process_iter(
+            ["pid", "username", "cpu_percent", "memory_percent", "memory_info", "name"]
+        ):
+            try:
+                info = proc.info
+                mem_info = info.get("memory_info")
+                rss = int(getattr(mem_info, "rss", 0) or 0)
+                processes.append(
+                    {
+                        "pid": info["pid"],
+                        "user": info.get("username") or "",
+                        "cpu_pct": round(float(info.get("cpu_percent") or 0), 1),
+                        "mem_pct": round(float(info.get("memory_percent") or 0), 1),
+                        "rss_bytes": rss,
+                        "name": info.get("name") or "",
+                        "command": info.get("name") or "",
+                    }
+                )
+            except Exception:
+                continue
+    processes.sort(key=lambda p: (p["cpu_pct"], p["rss_bytes"]), reverse=True)
+
+    return {
+        "available": True,
+        "hostname": socket.gethostname(),
+        "platform": sys.platform,
+        "cpu_pct": round(cpu_pct, 1),
+        "cpu_count": psutil.cpu_count(logical=True) or 0,
+        "load_avg": load_avg,
+        "mem_total_bytes": total,
+        "mem_used_bytes": used,
+        "mem_available_bytes": available,
+        "mem_pct": round(used / total * 100, 1) if total > 0 else 0.0,
+        "swap_total_bytes": int(swap.total),
+        "swap_used_bytes": int(swap.used),
+        "swap_pct": round(swap.percent, 1),
+        "uptime_seconds": max(0, int(time.time() - psutil.boot_time())),
+        "processes": processes[:30],
+    }
+
+
+@router.get("/v1/server/stats")
+async def server_stats():
+    """Return live CPU, memory and the busiest processes of the server."""
+    try:
+        import asyncio
+
+        return await asyncio.to_thread(_collect_server_stats)
+    except Exception as exc:  # noqa: BLE001 — the Server view shows the reason
+        return {"available": False, "reason": str(exc)}
+
+
+def _collect_process_detail(pid: int) -> dict:
+    """Return detailed information about one process."""
+    import os
+    import time
+
+    import psutil
+
+    if pid <= 0:
+        raise ValueError("Invalid PID")
+    try:
+        proc = psutil.Process(pid)
+        with proc.oneshot():
+            name = proc.name()
+            exe = proc.exe()
+            cmdline_list = proc.cmdline()
+            status = proc.status()
+            username = proc.username()
+            ppid = proc.ppid()
+            create_time = proc.create_time()
+            nice = proc.nice()
+            threads = proc.num_threads()
+            cpu_pct = proc.cpu_percent(interval=0.1)
+            mem_pct = round(proc.memory_percent(), 1)
+            mem_info = proc.memory_info()
+            rss = int(getattr(mem_info, "rss", 0) or 0)
+            vms = int(getattr(mem_info, "vms", 0) or 0)
+            cwd = proc.cwd()
+            try:
+                open_files = len(proc.open_files())
+            except (psutil.AccessDenied, OSError):
+                open_files = None
+    except psutil.NoSuchProcess as exc:
+        raise FileNotFoundError(f"Process {pid} no longer exists") from exc
+    except psutil.AccessDenied as exc:
+        raise PermissionError(f"Access denied for process {pid}") from exc
+    try:
+        parent_name = psutil.Process(ppid).name() if ppid > 0 else ""
+    except Exception:
+        parent_name = ""
+    command = " ".join(cmdline_list) if cmdline_list else name
+    return {
+        "pid": pid,
+        "ppid": ppid,
+        "parent_name": parent_name,
+        "name": name,
+        "user": username,
+        "status": status,
+        "command": command,
+        "cmdline": cmdline_list,
+        "exe": exe,
+        "cwd": cwd,
+        "cpu_pct": round(float(cpu_pct or 0), 1),
+        "mem_pct": mem_pct,
+        "rss_bytes": rss,
+        "vms_bytes": vms,
+        "threads": threads,
+        "nice": nice,
+        "open_files": open_files,
+        "create_time": create_time,
+        "uptime_seconds": max(0, int(time.time() - create_time)),
+        "own_server": pid == os.getpid(),
+    }
+
+
+@router.get("/v1/server/process/{pid}")
+async def server_process_detail(pid: int):
+    """Return detailed information about one process on the server."""
+    try:
+        return await asyncio.to_thread(_collect_process_detail, pid)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/v1/server/process/{pid}/kill")
+async def server_process_kill(pid: int):
+    """Hard-kill (SIGKILL) one process on the server."""
+    import os
+    import signal
+
+    import psutil
+
+    if pid <= 1:
+        raise HTTPException(status_code=400, detail="Refusing to kill PID 0 or 1")
+    if pid == os.getpid():
+        raise HTTPException(status_code=400, detail="Refusing to kill the Jarvis server itself")
+    try:
+        proc = psutil.Process(pid)
+        proc.kill()
+        try:
+            proc.wait(timeout=2)
+        except psutil.TimeoutExpired:
+            pass
+    except psutil.NoSuchProcess as exc:
+        raise HTTPException(status_code=404, detail=f"Process {pid} no longer exists") from exc
+    except psutil.AccessDenied as exc:
+        raise HTTPException(status_code=403, detail=f"Access denied for process {pid}") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "ok", "pid": pid, "signal": signal.SIGKILL.value}
+
+
 @router.get("/v1/info")
 async def server_info(request: Request):
     """Return server configuration: model, agent, engine."""
@@ -2134,8 +2578,12 @@ async def server_info(request: Request):
     # Fall back to configured agent name if agent didn't instantiate
     if agent_id is None:
         agent_id = getattr(request.app.state, "agent_name", None)
+    from myjarvis.core import runtime_model
+
     return {
-        "model": getattr(request.app.state, "model", ""),
+        "model": runtime_model.active_model(
+            getattr(request.app.state, "model", "")
+        ),
         "agent": agent_id,
         "engine": getattr(request.app.state, "engine_name", ""),
     }

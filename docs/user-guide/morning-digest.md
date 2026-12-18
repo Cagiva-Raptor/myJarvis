@@ -7,7 +7,7 @@ A personalized daily briefing that collects data from your connected services, s
 ### 1. Install and set up myJarvis
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis
 uv sync --extra dev
 ```

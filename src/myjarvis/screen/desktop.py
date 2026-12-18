@@ -1,0 +1,297 @@
+"""macOS desktop backend: mouse, keyboard, scroll, drag, open and capture.
+
+Uses CoreGraphics through ctypes (no pyobjc) so it works with the standard
+Python install. Adapted from Jarvis' old ``desktop_control`` helper and the
+event ideas in Freefall ``act/quartz.py`` (MIT).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Optional
+
+from myjarvis.screen.commands import Command
+from myjarvis.screen.keys import KEY_CODES, MODIFIERS, flags_for, parse_combo
+
+
+def is_macos() -> bool:
+    return sys.platform == "darwin"
+
+
+if is_macos():
+    _CG = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+
+    class _CGPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    _CG.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    _CG.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32]
+    _CG.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+    _CG.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    _CG.CGEventCreateScrollWheelEvent.restype = ctypes.c_void_p
+    _CG.CGEventCreateScrollWheelEvent.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32,
+    ]
+    _CG.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    _CG.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    _CG.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+    _CG.CGEventKeyboardSetUnicodeString.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint16)]
+    _CG.CGEventGetLocation.restype = _CGPoint
+    _CG.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+    _CG.CGEventCreate.restype = ctypes.c_void_p
+    _CG.CGEventCreate.argtypes = [ctypes.c_void_p]
+
+    _TAP = 0  # kCGHIDEventTap
+    _LEFT_DOWN, _LEFT_UP, _RIGHT_DOWN, _RIGHT_UP = 1, 2, 3, 4
+    _MOUSE_MOVED, _LEFT_DRAG, _RIGHT_DRAG = 5, 6, 7
+    _OTHER_DOWN, _OTHER_UP, _OTHER_DRAG = 25, 26, 27
+    _BUTTONS = {
+        "left": (_LEFT_DOWN, _LEFT_UP, _LEFT_DRAG, 0),
+        "right": (_RIGHT_DOWN, _RIGHT_UP, _RIGHT_DRAG, 1),
+        "middle": (_OTHER_DOWN, _OTHER_UP, _OTHER_DRAG, 2),
+    }
+    _CLICK_STATE = 1
+else:  # pragma: no cover - non-macOS
+    _CG = None
+    _BUTTONS = {}
+
+
+def _require_mac() -> None:
+    if not is_macos():
+        raise RuntimeError("Desktop control is currently supported on macOS only.")
+
+
+def _mouse_event(event_type: int, x: float, y: float, button: int, click_state: int = 1) -> None:
+    ev = _CG.CGEventCreateMouseEvent(None, event_type, _CGPoint(float(x), float(y)), button)
+    if event_type in (_LEFT_DOWN, _LEFT_UP, _RIGHT_DOWN, _RIGHT_UP, _OTHER_DOWN, _OTHER_UP):
+        _CG.CGEventSetIntegerValueField(ev, _CLICK_STATE, click_state)
+    _CG.CGEventPost(_TAP, ev)
+
+
+def pointer_position() -> tuple[int, int]:
+    _require_mac()
+    ev = _CG.CGEventCreate(None)
+    p = _CG.CGEventGetLocation(ev)
+    return int(round(p.x)), int(round(p.y))
+
+
+def move(x: float, y: float) -> None:
+    _require_mac()
+    _mouse_event(_MOUSE_MOVED, x, y, 0)
+
+
+def click(x: float, y: float, button: str = "left", count: int = 1) -> None:
+    _require_mac()
+    if button not in _BUTTONS:
+        raise ValueError(f"unknown mouse button {button!r}")
+    down, up, _drag, btn = _BUTTONS[button]
+    for i in range(max(1, count)):
+        state = i + 1
+        _mouse_event(down, x, y, btn, state)
+        time.sleep(0.02)
+        _mouse_event(up, x, y, btn, state)
+        if i < count - 1:
+            time.sleep(0.05)
+
+
+def double(x: float, y: float) -> None:
+    click(x, y, "left", 2)
+
+
+def drag(x1: float, y1: float, x2: float, y2: float) -> None:
+    _require_mac()
+    _mouse_event(_LEFT_DOWN, x1, y1, 0)
+    steps = 12
+    for i in range(1, steps + 1):
+        t = i / steps
+        _mouse_event(_LEFT_DRAG, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0)
+        time.sleep(0.01)
+    _mouse_event(_LEFT_UP, x2, y2, 0)
+
+
+def scroll(x: float, y: float, dx: int, dy: int) -> None:
+    _require_mac()
+    move(x, y)
+    time.sleep(0.01)
+    ev = _CG.CGEventCreateScrollWheelEvent(None, 1, 2, int(dy), int(dx))  # line units
+    _CG.CGEventPost(_TAP, ev)
+
+
+def type_text(text: str) -> None:
+    _require_mac()
+    for ch in text:
+        code = ord(ch)
+        if code <= 0xFFFF:
+            units = [code]
+        else:
+            code -= 0x10000
+            units = [0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)]
+        arr = (ctypes.c_uint16 * len(units))(*units)
+        for down in (True, False):
+            ev = _CG.CGEventCreateKeyboardEvent(None, 0, down)
+            _CG.CGEventKeyboardSetUnicodeString(ev, len(units), arr)
+            _CG.CGEventPost(_TAP, ev)
+        time.sleep(0.008)
+
+
+def press(keys: list[str] | tuple[str, ...]) -> None:
+    _require_mac()
+    keys = [k.lower() for k in keys]
+    mods = [k for k in keys if k in MODIFIERS]
+    mains = [k for k in keys if k not in MODIFIERS]
+    flags = flags_for(mods)
+    for m in mods:
+        code = KEY_CODES.get(m)
+        if code is None:
+            raise ValueError(f"unknown key {m!r}")
+        ev = _CG.CGEventCreateKeyboardEvent(None, code, True)
+        _CG.CGEventPost(_TAP, ev)
+    for key in mains:
+        code = KEY_CODES.get(key)
+        if code is None:
+            raise ValueError(f"unknown key {key!r}")
+        down = _CG.CGEventCreateKeyboardEvent(None, code, True)
+        _CG.CGEventSetFlags(down, flags)
+        _CG.CGEventPost(_TAP, down)
+        time.sleep(0.01)
+        up = _CG.CGEventCreateKeyboardEvent(None, code, False)
+        _CG.CGEventSetFlags(up, flags)
+        _CG.CGEventPost(_TAP, up)
+    for m in reversed(mods):
+        code = KEY_CODES.get(m)
+        if code is None:
+            continue
+        ev = _CG.CGEventCreateKeyboardEvent(None, code, False)
+        _CG.CGEventPost(_TAP, ev)
+
+
+def open_target(target: str) -> None:
+    """Open an app by name or a URL/folder path."""
+    target = target.strip()
+    if not target:
+        raise ValueError("open target is empty")
+    low = target.lower()
+    if low.startswith(("http://", "https://", "mailto:")):
+        cmd = ["open", target]
+    elif os.path.isdir(os.path.expanduser(target)):
+        cmd = ["open", os.path.expanduser(target)]
+    else:
+        cmd = ["open", "-a", target]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if result.returncode != 0:
+        # Fall back to opening the name as a URL/app path (e.g. a domain).
+        fallback = subprocess.run(["open", target], capture_output=True, text=True, timeout=15)
+        if fallback.returncode != 0:
+            raise RuntimeError((result.stderr or fallback.stderr or "open failed").strip())
+
+
+def front_app() -> str:
+    _require_mac()
+    script = 'tell application "System Events" to get name of first application process whose frontmost is true'
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def front_window_bounds() -> Optional[tuple[int, int, int, int]]:
+    """(x, y, w, h) of the frontmost app window in screen points, or None."""
+    _require_mac()
+    script = (
+        'tell application "System Events"\n'
+        '  set p to first application process whose frontmost is true\n'
+        '  tell p\n'
+        '    set pos to position of front window\n'
+        '    set sz to size of front window\n'
+        '    return (item 1 of pos) & "," & (item 2 of pos) & "," & (item 1 of sz) & "," & (item 2 of sz)\n'
+        '  end tell\n'
+        'end tell'
+    )
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return None
+        parts = [int(float(p.strip())) for p in r.stdout.strip().split(",")]
+        if len(parts) != 4:
+            return None
+        x, y, w, h = parts
+        if w <= 0 or h <= 0:
+            return None
+        return x, y, w, h
+    except Exception:
+        return None
+
+
+def screenshot_bytes(region: Optional[tuple[int, int, int, int]] = None, *, cursor: bool = False) -> bytes:
+    """Capture the screen (or ``x,y,w,h`` region) as JPEG bytes."""
+    _require_mac()
+    fd, path = tempfile.mkstemp(prefix="jarvis-shot-", suffix=".jpg")
+    os.close(fd)
+    try:
+        cmd = ["screencapture", "-x", "-t", "jpg"]
+        if cursor:
+            cmd.append("-C")
+        if region is not None:
+            x, y, w, h = region
+            cmd.extend(["-R", f"{x},{y},{w},{h}"])
+        cmd.append(path)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            raise RuntimeError(f"screencapture failed: {r.stderr.strip()}")
+        with open(path, "rb") as handle:
+            return handle.read()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def execute_command(command: Command) -> str:
+    """Run one parsed, safety-approved command. Returns a short result text."""
+    verb, a = command.verb, command.args
+    if verb == "move":
+        move(a["x"], a["y"])
+        return f"moved to {a['x']},{a['y']}"
+    if verb == "click":
+        click(a["x"], a["y"], a.get("button", "left"), int(a.get("count", 1) or 1))
+        return f"clicked {a['x']},{a['y']}"
+    if verb == "double":
+        double(a["x"], a["y"])
+        return f"double-clicked {a['x']},{a['y']}"
+    if verb == "drag":
+        drag(a["x1"], a["y1"], a["x2"], a["y2"])
+        return f"dragged {a['x1']},{a['y1']} -> {a['x2']},{a['y2']}"
+    if verb == "scroll":
+        scroll(a["x"], a["y"], a["dx"], a["dy"])
+        return f"scrolled by {a['dx']},{a['dy']}"
+    if verb == "type":
+        type_text(a["text"])
+        return f"typed {len(a['text'])} chars"
+    if verb == "press":
+        press(a["keys"])
+        return f"pressed {'+'.join(a['keys'])}"
+    if verb == "open":
+        open_target(a["text"])
+        return f"opened {a['text']}"
+    if verb == "wait":
+        time.sleep(a["ms"] / 1000.0)
+        return f"waited {a['ms']} ms"
+    if verb == "say":
+        return a.get("text", "")
+    if verb == "done":
+        return a.get("text", "done")
+    raise ValueError(f"unsupported command {verb!r}")
+
+
+__all__ = [
+    "is_macos", "pointer_position", "move", "click", "double", "drag", "scroll",
+    "type_text", "press", "open_target", "front_app", "front_window_bounds",
+    "screenshot_bytes", "execute_command",
+]

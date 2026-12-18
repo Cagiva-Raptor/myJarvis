@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { useVoiceLevel } from '../lib/voice-level';
 
 // Geodetische bol (Icosahedron subdivision level 2) — wired triangles in de kern.
@@ -76,9 +76,100 @@ interface JarvisRingProps {
   label?: string;
   showStatus?: boolean;
   recording?: boolean;
+  /** Server memory usage (0-100). Null hides the gauge. */
+  memoryPct?: number | null;
+  memoryUsedBytes?: number | null;
+  memoryTotalBytes?: number | null;
 }
 
-export function JarvisRing({ size = 190, state = 'idle', amplitude = 0, recording = false }: JarvisRingProps) {
+function formatGigabytes(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+// Smooth colour gradient along the outer ring: cyan below ~20%, amber around
+// 75% and red at 100%. Drawn as small arc segments because SVG cannot fill a
+// stroke with an angular gradient directly.
+function memorySegmentColor(pct: number): string {
+  if (pct <= 75) {
+    const t = Math.max(0, Math.min(100, (pct / 75) * 100));
+    return `color-mix(in srgb, var(--color-accent-amber) ${t.toFixed(0)}%, var(--color-accent))`;
+  }
+  const t = Math.max(0, Math.min(100, ((pct - 75) / 25) * 100));
+  return `color-mix(in srgb, var(--color-error) ${t.toFixed(0)}%, var(--color-accent-amber))`;
+}
+
+const MemoryRing = memo(function MemoryRing({
+  memoryPct,
+  memoryUsedBytes,
+  memoryTotalBytes,
+}: {
+  memoryPct: number | null;
+  memoryUsedBytes: number | null;
+  memoryTotalBytes: number | null;
+}) {
+  const accent = 'var(--color-accent)';
+  const radius = 94;
+  const circumference = 2 * Math.PI * radius;
+  const safeMemory =
+    typeof memoryPct === 'number' && Number.isFinite(memoryPct)
+      ? Math.max(0, Math.min(100, memoryPct))
+      : null;
+
+  if (safeMemory === null) {
+    return (
+      <g className="jarvis-spin">
+        <circle cx="100" cy="100" r="94" fill="none" stroke={accent} strokeWidth="1" strokeDasharray="2 8" opacity="0.30" />
+      </g>
+    );
+  }
+
+  const segments = 72;
+  const filled = safeMemory / 100;
+  const title =
+    `Servergeheugen: ${Math.round(safeMemory)}%` +
+    (typeof memoryUsedBytes === 'number' && typeof memoryTotalBytes === 'number'
+      ? ` (${formatGigabytes(memoryUsedBytes)} van ${formatGigabytes(memoryTotalBytes)})`
+      : '');
+
+  return (
+    <g>
+      <title>{title}</title>
+      <circle
+        cx="100" cy="100" r={radius} fill="none"
+        stroke={accent} strokeWidth="2.6" opacity="0.16"
+      />
+      {Array.from({ length: segments }, (_, i) => {
+        const start = i / segments;
+        if (start >= filled) return null;
+        const fill = Math.min(1, (filled - start) * segments);
+        if (fill <= 0) return null;
+        const midPct = (start + fill / segments / 2) * 100;
+        const length = circumference * (fill / segments) + 0.18;
+        const angle = -90 + (i * 360) / segments;
+        return (
+          <circle
+            key={i}
+            cx="100" cy="100" r={radius} fill="none"
+            style={{ stroke: memorySegmentColor(midPct) }}
+            strokeWidth="3.2"
+            strokeDasharray={`${length} ${circumference}`}
+            transform={`rotate(${angle} 100 100)`}
+          />
+        );
+      })}
+    </g>
+  );
+});
+
+export function JarvisRing({
+  size = 190,
+  state = 'idle',
+  amplitude = 0,
+  recording = false,
+  memoryPct = null,
+  memoryUsedBytes = null,
+  memoryTotalBytes = null,
+}: JarvisRingProps) {
   const active = state !== 'idle';
   // Lip-sync: the core grows with the loudness of the voice that is playing.
   const voiceLevel = useVoiceLevel((s) => s.level);
@@ -133,6 +224,7 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0, recordin
   // 60 tick marks
   const ticks = Array.from({ length: 60 }, (_, i) => i);
 
+
   return (
     <svg width={size} height={size} viewBox="0 0 200 200" className="jarvis-ring">
       {/* Achtergrondcirkel */}
@@ -160,10 +252,12 @@ export function JarvisRing({ size = 190, state = 'idle', amplitude = 0, recordin
         );
       })}
 
-      {/* Buitenste gestippelde ring (roteert) */}
-      <g className="jarvis-spin">
-        <circle cx="100" cy="100" r="94" fill="none" stroke={accent} strokeWidth="1" strokeDasharray="2 8" opacity="0.30" />
-      </g>
+      {/* Buitenste ring: servergeheugen als kleurgradient, of de oude stippelring als er geen data is. */}
+      <MemoryRing
+        memoryPct={memoryPct}
+        memoryUsedBytes={memoryUsedBytes}
+        memoryTotalBytes={memoryTotalBytes}
+      />
 
       {/* Oranje accentboog draait de andere kant op; ligt dichter naar de kern (binnen de blauwe boog). */}
       <g className="jarvis-spin-reverse">

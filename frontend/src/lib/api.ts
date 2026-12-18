@@ -345,6 +345,103 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
   return res.json();
 }
 
+export interface ServerMemoryInfo {
+  available: boolean;
+  mem_pct?: number | null;
+  used_bytes?: number | null;
+  total_bytes?: number | null;
+  reason?: string;
+}
+
+export async function fetchServerMemory(): Promise<ServerMemoryInfo> {
+  const res = await apiFetch(`/v1/server/memory`);
+  if (!res.ok) throw new Error(`Failed to fetch server memory: ${res.status}`);
+  return res.json();
+}
+
+export interface ServerProcessInfo {
+  pid: number;
+  user: string;
+  cpu_pct: number;
+  mem_pct: number;
+  rss_bytes: number;
+  name: string;
+  command: string;
+}
+
+export interface ServerStats {
+  available: boolean;
+  reason?: string;
+  hostname?: string;
+  platform?: string;
+  cpu_pct?: number;
+  cpu_count?: number;
+  load_avg?: number[];
+  mem_total_bytes?: number;
+  mem_used_bytes?: number;
+  mem_available_bytes?: number;
+  mem_pct?: number;
+  swap_total_bytes?: number;
+  swap_used_bytes?: number;
+  swap_pct?: number;
+  uptime_seconds?: number;
+  processes?: ServerProcessInfo[];
+}
+
+export async function fetchServerStats(): Promise<ServerStats> {
+  const res = await apiFetch(`/v1/server/stats`);
+  if (!res.ok) throw new Error(`Failed to fetch server stats: ${res.status}`);
+  return res.json();
+}
+
+export interface ServerProcessDetail {
+  pid: number;
+  ppid: number;
+  parent_name: string;
+  name: string;
+  user: string;
+  status: string;
+  command: string;
+  cmdline: string[];
+  exe: string;
+  cwd: string;
+  cpu_pct: number;
+  mem_pct: number;
+  rss_bytes: number;
+  vms_bytes: number;
+  threads: number;
+  nice: number;
+  open_files: number | null;
+  create_time: number;
+  uptime_seconds: number;
+  own_server: boolean;
+}
+
+export async function fetchServerProcess(pid: number): Promise<ServerProcessDetail> {
+  const res = await apiFetch(`/v1/server/process/${pid}`);
+  if (!res.ok) {
+    let detail = `Failed to fetch process: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function killServerProcess(pid: number): Promise<void> {
+  const res = await apiFetch(`/v1/server/process/${pid}/kill`, { method: 'POST' });
+  if (!res.ok) {
+    let detail = `Failed to kill process: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {}
+    throw new Error(detail);
+  }
+}
+
 export async function checkHealth(): Promise<boolean> {
   if (isTauri()) {
     try {
@@ -443,6 +540,7 @@ export async function transcribeAudio(
       return await tauriInvoke<TranscriptionResult>('transcribe_audio', {
         audioData: Array.from(new Uint8Array(buffer)),
         filename,
+        language: language || null,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -468,6 +566,88 @@ export async function transcribeAudio(
     throw new Error(detail || `Transcription failed: ${res.status}`);
   }
   return res.json();
+}
+
+export interface InstantCommandResult {
+  matched: boolean;
+  ok?: boolean;
+  text?: string;
+  lines?: string[];
+  error?: string;
+  results?: Array<{ line: string; status: string; reason?: string }>;
+}
+
+/** Try a short voice command (e.g. "scroll down", "open Safari") before the model.
+ *
+ * Gives up after 3 seconds so normal speech never waits on a slow or
+ * unreachable server: on timeout or error it reports no match and the
+ * transcript goes to the model as usual.
+ */
+export async function tryInstantCommand(text: string): Promise<InstantCommandResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await apiFetch('/v1/screen/instant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return { matched: false };
+    return await res.json();
+  } catch {
+    return { matched: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface ScreenAgentStatus {
+  mode: string;
+  stopped: boolean;
+  private_capture: boolean;
+  macos: boolean;
+}
+
+export async function fetchScreenStatus(): Promise<ScreenAgentStatus | null> {
+  try {
+    const res = await apiFetch('/v1/screen/status');
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function setScreenMode(mode: string): Promise<boolean> {
+  try {
+    const res = await apiFetch('/v1/screen/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function stopScreenAgent(): Promise<boolean> {
+  try {
+    const res = await apiFetch('/v1/screen/stop', { method: 'POST' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function resetScreenAgent(): Promise<boolean> {
+  try {
+    const res = await apiFetch('/v1/screen/reset', { method: 'POST' });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function transcribeLipRead(
@@ -506,6 +686,7 @@ export interface TtsHealth {
 export interface TtsEngine {
   id: string;
   available: boolean;
+  default_voice?: string;
   voices?: string[];
   /** Display names per voice id, when the engine publishes them. */
   voice_names?: Record<string, string>;
@@ -555,16 +736,21 @@ export interface TranslateResponse {
   target_language: string;
 }
 
-/** Translate one chat message with the server's configured model. */
+/** Translate one chat message with the selected chat model. */
 export async function translateText(
   text: string,
   targetLanguage: string,
+  model?: string,
   signal?: AbortSignal,
 ): Promise<TranslateResponse> {
   const res = await apiFetch(`/v1/translate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, target_language: targetLanguage }),
+    body: JSON.stringify({
+      text,
+      target_language: targetLanguage,
+      ...(model ? { model } : {}),
+    }),
     signal,
   });
   if (!res.ok) {
@@ -1637,18 +1823,23 @@ export async function fetchPendingApprovals(): Promise<PendingApproval[]> {
 export async function approveAction(
   actionId: string,
   scope: string = 'once',
+  reason?: string,
 ): Promise<{ scope?: string; remembered?: { key: string; label: string } }> {
   const res = await apiFetch(`/v1/approvals/${actionId}/approve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope }),
+    body: JSON.stringify({ scope, ...(reason?.trim() ? { reason: reason.trim() } : {}) }),
   });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   return res.json().catch(() => ({}));
 }
 
-export async function denyAction(actionId: string): Promise<void> {
-  const res = await apiFetch(`/v1/approvals/${actionId}/deny`, { method: 'POST' });
+export async function denyAction(actionId: string, reason?: string): Promise<void> {
+  const res = await apiFetch(`/v1/approvals/${actionId}/deny`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason?.trim() ? { reason: reason.trim() } : {}),
+  });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
 }
 
@@ -1731,6 +1922,34 @@ export async function fetchCameras(): Promise<CombinedCamera[]> {
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
   const data = await res.json();
   return Array.isArray(data.cameras) ? data.cameras : [];
+}
+
+export interface CameraGroup {
+  id: string;
+  name: string;
+  camera_ids: string[];
+  default_id: string;
+}
+
+export async function fetchCameraGroups(): Promise<CameraGroup[]> {
+  const res = await apiFetch(`/v1/cameras/groups`);
+  if (!res.ok) throw new Error(`Failed to load camera groups: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.groups) ? data.groups : [];
+}
+
+export async function saveCameraGroups(groups: CameraGroup[]): Promise<CameraGroup[]> {
+  const res = await apiFetch(`/v1/cameras/groups`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groups }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data?.detail ?? `Failed to save camera groups: ${res.status}`));
+  }
+  const data = await res.json();
+  return Array.isArray(data.groups) ? data.groups : [];
 }
 
 export async function fetchCameraSnapshot(id: string): Promise<Blob> {
@@ -1841,4 +2060,149 @@ export async function fetchBrowserState(): Promise<{ url: string | null; title: 
   const res = await fetch('/v1/browser/state');
   if (!res.ok) throw new Error(`fetchBrowserState failed: ${res.status}`);
   return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Native macOS HUD helper (always-on-top NSPanel)
+// ---------------------------------------------------------------------------
+
+export interface NativeHudOpenRequest {
+  x?: number | null;
+  y?: number | null;
+  width?: number | null;
+  height?: number | null;
+  settings?: Record<string, unknown>;
+  sessionToken?: string;
+}
+
+export interface NativeHudOpenResult {
+  opened: boolean;
+  available?: boolean;
+  reason?: string;
+}
+
+export async function closeNativeHud(): Promise<void> {
+  try {
+    await apiFetch('/v1/hud/native/close', { method: 'POST' });
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function openNativeHud(payload: NativeHudOpenRequest): Promise<NativeHudOpenResult> {
+  const res = await apiFetch('/v1/hud/native/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Native HUD failed: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchNativeHudStatus(): Promise<{
+  available: boolean;
+  running: boolean;
+  seq: number;
+}> {
+  const res = await apiFetch('/v1/hud/native/status');
+  if (!res.ok) throw new Error(`Native HUD status failed: ${res.status}`);
+  return res.json();
+}
+
+export async function pushNativeHudPageState(
+  pageId: string,
+): Promise<{ closed: boolean }> {
+  const res = await apiFetch('/v1/hud/native/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      running: true,
+      page: true,
+      page_id: pageId,
+      confirmed: true,
+    }),
+  });
+  if (!res.ok) throw new Error(`Native HUD state failed: ${res.status}`);
+  const data = await res.json();
+  return { closed: data?.closed === true };
+}
+
+export async function fetchNativeHudEvents(
+  since: number,
+): Promise<{ seq: number; events: Array<{ seq: number; type: string }> }> {
+  const res = await apiFetch(`/v1/hud/native/events?since=${encodeURIComponent(String(since))}`);
+  if (!res.ok) throw new Error(`Native HUD events failed: ${res.status}`);
+  return res.json();
+}
+
+export async function pushNativeHudEvent(type: string): Promise<void> {
+  try {
+    await apiFetch('/v1/hud/native/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type }),
+    });
+  } catch {
+    /* best effort; the HUD polls again next tick */
+  }
+}
+
+export async function fetchWindowsHudInstaller(): Promise<string> {
+  const res = await apiFetch('/v1/hud/native/windows-installer.ps1');
+  if (!res.ok) throw new Error(`Windows HUD installer download failed: ${res.status}`);
+  return res.text();
+}
+
+export async function fetchMacHudInstaller(): Promise<string> {
+  const res = await apiFetch('/v1/hud/native/macos-installer.sh');
+  if (!res.ok) throw new Error(`macOS HUD installer download failed: ${res.status}`);
+  return res.text();
+}
+
+export interface WindowsNativeHudRequest {
+  url: string;
+  apiBase: string;
+  x?: number | null;
+  y?: number | null;
+  width?: number | null;
+  height?: number | null;
+  settings?: Record<string, unknown>;
+  sessionToken?: string;
+}
+
+export async function openWindowsNativeHud(payload: WindowsNativeHudRequest): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch('http://127.0.0.1:47321/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data?.ok === true;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function closeWindowsNativeHud(): Promise<void> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 1000);
+  try {
+    await fetch('http://127.0.0.1:47321/close', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: controller.signal,
+    });
+  } catch {
+    /* helper is not running */
+  } finally {
+    window.clearTimeout(timer);
+  }
 }

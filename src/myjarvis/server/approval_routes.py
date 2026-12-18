@@ -77,6 +77,7 @@ async def approve_action(
         raise HTTPException(status_code=404, detail="Action not found")
 
     scope = str((body or {}).get("scope") or "once")
+    reason = str((body or {}).get("reason") or "").strip()
     permission_key: Optional[str] = None
     if action.action_type == "tool_call" and scope != "once":
         tool_name = str((action.payload or {}).get("tool") or "")
@@ -102,11 +103,13 @@ async def approve_action(
             logger.warning("Failed to create tool for %s: %s", action_id, exc)
             raise HTTPException(status_code=500, detail=f"Tool creation failed: {exc}")
 
-    store.update_status(action_id, STATUS_APPROVED)
+    store.update_status(action_id, STATUS_APPROVED, reason=reason or None)
     if created_path is not None or tool_output is not None:
         store.update_status(action_id, STATUS_EXECUTED)
     logger.info("Action %s approved via UI", action_id)
     result: Dict[str, Any] = {"status": "approved", "id": action_id, "scope": scope}
+    if reason:
+        result["reason"] = reason
     if permission_key:
         result["remembered"] = {"key": permission_key, "label": describe(permission_key)}
     if created_path is not None:
@@ -142,14 +145,21 @@ async def _run_tool_action(payload: Dict[str, Any]) -> str:
 
 
 @router.post("/v1/approvals/{action_id}/deny")
-async def deny_action(action_id: str) -> Dict[str, Any]:
+async def deny_action(
+    action_id: str,
+    body: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
     store = _get_store()
     action = store.get_action(action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
-    store.update_status(action_id, STATUS_DENIED)
+    reason = str((body or {}).get("reason") or "").strip()
+    store.update_status(action_id, STATUS_DENIED, reason=reason or None)
     logger.info("Action %s denied via UI", action_id)
-    return {"status": "denied", "id": action_id}
+    result: Dict[str, Any] = {"status": "denied", "id": action_id}
+    if reason:
+        result["reason"] = reason
+    return result
 
 
 __all__ = ["router"]

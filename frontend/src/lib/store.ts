@@ -21,7 +21,9 @@ import {
   setServerConversationRetention,
 } from './conversations-api';
 import { getDeviceIdentity } from './device';
-import type { LanguageCode } from './language';
+import { conversationLanguage, type LanguageCode } from './language';
+import { fetchServerPreferences, putServerPreferences, type ServerPreferences } from './preferences-api';
+import { isSyncedSetting } from './settings-scope';
 import { isEmbedOnlyModel } from './model-capabilities';
 import { serializeToolCallArguments } from './tool-call';
 
@@ -202,6 +204,8 @@ interface Settings {
   voiceEnginesEnabled: Record<string, boolean>;
   /** Language to listen in; 'auto' lets the transcriber decide. */
   speechLanguage: 'auto' | LanguageCode;
+  /** Language a new chat starts in; 'auto' takes it from the first input. */
+  defaultChatLanguage: 'auto' | LanguageCode;
   /** Automatically stop recording and send when the user stops speaking. */
   voiceAutoSend: boolean;
   /** Adds a system instruction so replies match the question's language. */
@@ -246,6 +250,12 @@ interface Settings {
   mailPageSize: number;
   /** Open web pages inside the Jarvis UI (iframe) instead of a separate browser tab. */
   browserOpenInJarvis: boolean;
+  /** Undock the HUD into the native macOS app (transparent, borderless) instead of a browser popup. */
+  hudNativeApp: boolean;
+  /** Whether the HUD orb is currently undocked into its own window. */
+  hudUndocked: boolean;
+  /** Auto-undock the HUD when the main window is minimized, and dock it back when restored. */
+  hudAutoUndockOnMinimize: boolean;
 }
 
 function loadSettings(): Settings {
@@ -267,6 +277,7 @@ function loadSettings(): Settings {
     voiceEngines: {},
     voiceEnginesEnabled: { libra: true, pocket_tts: true, local: true, openai_tts: true, cartesia: true, piper: true },
     speechLanguage: 'auto',
+    defaultChatLanguage: 'auto',
     voiceAutoSend: false,
     replyInInputLanguage: true,
     googleDriveEnabled: false,
@@ -289,6 +300,9 @@ function loadSettings(): Settings {
     sidebarCloseOnSelect: false,
     mailPageSize: 100,
     browserOpenInJarvis: true,
+    hudNativeApp: true,
+    hudUndocked: false,
+    hudAutoUndockOnMinimize: true,
   };
   try {
     const raw = readWithLegacy(SETTINGS_KEY, LEGACY_SETTINGS_KEY);
@@ -357,6 +371,10 @@ interface AppState {
   mergeServerConversations: () => Promise<void>;
   /** Change how long one conversation is kept (0 = forever). */
   setConversationRetention: (id: string, days: number | null) => void;
+  /** Lock the language of a chat. null clears the lock. */
+  setConversationLanguage: (id: string, language: LanguageCode | null) => void;
+  /** Pull shared preferences (default chat language) from the server. */
+  syncServerPreferences: () => Promise<void>;
   loadMessages: (conversationId: string | null) => void;
   addMessage: (conversationId: string, message: ChatMessage) => void;
   updateLastAssistant: (
@@ -516,6 +534,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     createConversation: (model?: string) => {
       const store = loadConversations();
+      const preferred = get().settings.defaultChatLanguage;
+      const defaultLanguage = preferred && preferred !== 'auto' ? preferred : null;
       const conv: Conversation = {
         id: generateId(),
         title: 'New chat',
@@ -523,6 +543,7 @@ export const useAppStore = create<AppState>((set, get) => {
         updatedAt: Date.now(),
         model: model || get().selectedModel || 'default',
         messages: [],
+        ...(defaultLanguage ? { language: defaultLanguage } : {}),
       };
       store.conversations[conv.id] = conv;
       store.activeId = conv.id;
@@ -533,6 +554,7 @@ export const useAppStore = create<AppState>((set, get) => {
         ),
         activeId: conv.id,
         messages: [],
+        lastReplyLanguage: defaultLanguage,
       });
       return conv.id;
     },
@@ -545,7 +567,48 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         activeId: id,
         messages: conv ? conv.messages : [],
+        lastReplyLanguage: conv ? conversationLanguage(conv.language, conv.messages) : null,
       });
+    },
+
+    setConversationLanguage: (id: string, language: LanguageCode | null) => {
+      const store = loadConversations();
+      const conv = store.conversations[id];
+      if (!conv || (conv.language ?? null) === language) return;
+      if (language) conv.language = language;
+      else delete conv.language;
+      // Bump the timestamp so the new language wins the cross-device sync.
+      conv.updatedAt = Date.now();
+      saveConversations(store);
+      set({
+        conversations: Object.values(store.conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+      });
+    },
+
+    syncServerPreferences: async () => {
+      let remote: ServerPreferences;
+      try {
+        remote = await fetchServerPreferences();
+      } catch {
+        return;
+      }
+      const current = get().settings as unknown as Record<string, unknown>;
+      let changed = false;
+      const updated = { ...get().settings } as unknown as Record<string, unknown>;
+      for (const key of Object.keys(remote)) {
+        if (!isSyncedSetting(key)) continue;
+        const value = remote[key];
+        if (value === undefined) continue;
+        if (JSON.stringify(current[key]) === JSON.stringify(value)) continue;
+        updated[key] = value;
+        changed = true;
+      }
+      if (!changed) return;
+      const next = updated as unknown as typeof current & Settings;
+      saveSettings(next);
+      set({ settings: next });
     },
 
     deleteConversation: (id: string) => {
@@ -811,6 +874,17 @@ export const useAppStore = create<AppState>((set, get) => {
       const updated = { ...get().settings, ...partial };
       saveSettings(updated);
       set({ settings: updated });
+      const syncedPatch: ServerPreferences = {};
+      for (const key of Object.keys(partial)) {
+        if (isSyncedSetting(key)) {
+          syncedPatch[key] = (updated as unknown as Record<string, unknown>)[key];
+        }
+      }
+      if (Object.keys(syncedPatch).length > 0) {
+        putServerPreferences(syncedPatch).catch(() => {
+          // Offline: stays local until the next change on a reachable server.
+        });
+      }
     },
 
     // ── UI ──────────────────────────────────────────────────────────

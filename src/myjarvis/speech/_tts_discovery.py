@@ -23,11 +23,13 @@ TTS_BACKEND_ORDER = ("local", "openai_tts", "cartesia")
 # only to ``speech.tts_backend``; if synthesis falls back to another backend we
 # use that backend's own default rather than passing an unrecognized ID through.
 BACKEND_DEFAULT_VOICE = {
-    "local": "",  # Supertonic defaults to M1; the backend validates the ID
+    "local": "M1",  # Supertonic's default voice
     "kokoro": "bm_george",  # British male
     "openai_tts": "onyx",  # deepest OpenAI preset
     "cartesia": "",  # no safe static default; let Cartesia choose
     "libra": "nina",  # first Libra voice
+    "pocket_tts": "daan",
+    "piper": "en_GB-alan-medium",
 }
 
 

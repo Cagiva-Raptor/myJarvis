@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "dgSpecHash": "4MRHXu5pHNU=",
+  "success": true,
+  "projectFilePath": "/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/JarvisHUD.csproj",
+  "expectedPackageFiles": [
+    "/Users/jurgendictus/.nuget/packages/microsoft.netframework.referenceassemblies/1.0.3/microsoft.netframework.referenceassemblies.1.0.3.nupkg.sha512",
+    "/Users/jurgendictus/.nuget/packages/microsoft.netframework.referenceassemblies.net48/1.0.3/microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg.sha512",
+    "/Users/jurgendictus/.nuget/packages/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg.sha512"
+  ],
+  "logs": []
+}

@@ -21,6 +21,9 @@ members = [
 ]
 
 # uuid 1.27 requires Rust 1.89; keep this aligned with rust-toolchain.toml.
+[profile.release]
+strip = "none"
+
 [workspace.package]
 rust-version = "1.89"
 

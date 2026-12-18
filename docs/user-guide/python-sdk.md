@@ -12,7 +12,7 @@ The myJarvis Python SDK provides a high-level interface for interacting with loc
 ## Installation
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis
 uv sync
 ```

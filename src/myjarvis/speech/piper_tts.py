@@ -1,7 +1,7 @@
 """Piper TTS backend — local, offline neural voices (ONNX, CPU).
 
 Voices are Piper ONNX models stored in ``~/.myjarvis/voice/piper``. The default
-is the Flemish voice ``nl_BE-nathalie-medium``; other voices are picked up when
+is the British voice ``en_GB-alan-medium``; other voices are picked up when
 their ``<id>.onnx`` and ``<id>.onnx.json`` pair is in the same folder.
 """
 
@@ -19,7 +19,7 @@ from myjarvis.speech.tts import TTSBackend, TTSResult
 logger = logging.getLogger(__name__)
 
 PIPER_DIR = Path.home() / ".myjarvis" / "voice" / "piper"
-DEFAULT_VOICE = "nl_BE-nathalie-medium"
+DEFAULT_VOICE = "en_GB-alan-medium"
 
 
 def _installed_voices() -> List[str]:

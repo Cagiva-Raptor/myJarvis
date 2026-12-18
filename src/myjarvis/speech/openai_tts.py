@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import List, Optional
 
 import httpx
@@ -20,22 +21,58 @@ def _openai_tts_request(
     model: str = "tts-1",
     speed: float = 1.0,
     response_format: str = "mp3",
+    max_retries: int = 3,
 ) -> bytes:
-    """Call the OpenAI TTS API and return raw audio bytes."""
-    resp = httpx.post(
-        _OPENAI_TTS_URL,
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            "model": model,
-            "input": text,
-            "voice": voice,
-            "speed": speed,
-            "response_format": response_format,
-        },
-        timeout=120.0,
-    )
-    resp.raise_for_status()
-    return resp.content
+    """Call the OpenAI TTS API and return raw audio bytes.
+
+    Retries on HTTP 429 (rate limit) using the server's Retry-After hint
+    when present, falling back to exponential backoff. The response body is
+    included in the raised error so callers see OpenAI's real reason (e.g.
+    insufficient_quota vs. rate_limit_exceeded).
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = httpx.post(
+                _OPENAI_TTS_URL,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model,
+                    "input": text,
+                    "voice": voice,
+                    "speed": speed,
+                    "response_format": response_format,
+                },
+                timeout=120.0,
+            )
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+
+        if resp.status_code == 429 and attempt < max_retries:
+            retry_after = resp.headers.get("Retry-After")
+            try:
+                wait = float(retry_after) if retry_after else (2 ** attempt)
+            except (TypeError, ValueError):
+                wait = float(2 ** attempt)
+            wait = min(max(wait, 1.0), 30.0)
+            time.sleep(wait)
+            continue
+
+        if resp.status_code >= 400:
+            body = resp.text.strip()
+            detail = body if body else resp.reason_phrase
+            raise RuntimeError(
+                f"OpenAI TTS failed: HTTP {resp.status_code} {detail}"
+            )
+        return resp.content
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("OpenAI TTS failed: too many retries")
 
 
 @TTSRegistry.register("openai_tts")

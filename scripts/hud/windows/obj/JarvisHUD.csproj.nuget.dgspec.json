@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "restore": {
+    "/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/JarvisHUD.csproj": {}
+  },
+  "projects": {
+    "/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/JarvisHUD.csproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/JarvisHUD.csproj",
+        "projectName": "JarvisHUD",
+        "projectPath": "/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/JarvisHUD.csproj",
+        "packagesPath": "/Users/jurgendictus/.nuget/packages/",
+        "outputPath": "/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "/Users/jurgendictus/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net48"
+        ],
+        "sources": {
+          "/opt/homebrew/Cellar/dotnet/11.0.100/libexec/library-packs": {},
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net48": {
+            "framework": "net48",
+            "targetAlias": "net48",
+            "projectReferences": {}
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        },
+        "SdkAnalysisLevel": "11.0.100"
+      },
+      "frameworks": {
+        "net48": {
+          "framework": "net48",
+          "targetAlias": "net48",
+          "dependencies": {
+            "Microsoft.NETFramework.ReferenceAssemblies": {
+              "suppressParent": "All",
+              "target": "Package",
+              "version": "[1.0.3, )"
+            },
+            "Microsoft.Web.WebView2": {
+              "target": "Package",
+              "version": "[1.0.3537.50, )"
+            }
+          },
+          "runtimeIdentifierGraphPath": "/opt/homebrew/Cellar/dotnet/11.0.100/libexec/sdk/11.0.100/RuntimeIdentifierGraph.json"
+        }
+      }
+    }
+  }
+}

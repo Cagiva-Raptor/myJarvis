@@ -1,7 +1,35 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Box } from 'lucide-react';
 import { useAppStore } from '../../lib/store';
+import {
+  startHeadTracker,
+  type HeadPose,
+  type HeadTracker,
+  type HeadTrackerStatus,
+} from '../../lib/head3d';
+
+const VR_KEY = 'myjarvis-fishtank-vr';
+const VR_WIDTH_KEY = 'myjarvis-fishtank-screen-width-cm';
+// The model floats this far behind the screen plane (in centimeters).
+const MODEL_DEPTH_CM = 30;
+// Distance the head tracker calibrates against (see head3d.ts).
+const REFERENCE_DISTANCE_CM = 55;
+// How much of the sideways head motion moves the eye in the off-axis
+// projection. The rest is turned into model rotation.
+const PARALLAX_DAMPING = 0.35;
+// Head motion turns the model in place so the sides can be inspected.
+const HEAD_YAW_DEG_PER_CM = 4.5;
+const HEAD_YAW_MAX_DEG = 65;
+const HEAD_PITCH_DEG_PER_CM = 3;
+const HEAD_PITCH_MAX_DEG = 40;
+// Moving closer than the calibration distance zooms the model in.
+const ZOOM_MIN = 0.45;
+const ZOOM_MAX = 3;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 export const HAND_FRAME_EVENT = 'hand3d:frame';
 
@@ -167,6 +195,63 @@ export function Scene3DCanvas({ source }: { source: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const scene = useMemo(() => parseScene(source), [source]);
 
+  const [vrOn, setVrOn] = useState(() => {
+    try {
+      return localStorage.getItem(VR_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [vrStatus, setVrStatus] = useState<HeadTrackerStatus>('starting');
+  const [vrError, setVrError] = useState('');
+  const [screenWidthCm, setScreenWidthCm] = useState(() => {
+    try {
+      const raw = Number(localStorage.getItem(VR_WIDTH_KEY));
+      return Number.isFinite(raw) && raw >= 25 && raw <= 150 ? raw : 55;
+    } catch {
+      return 55;
+    }
+  });
+  const vrOnRef = useRef(vrOn);
+  vrOnRef.current = vrOn;
+  const screenWidthRef = useRef(screenWidthCm);
+  screenWidthRef.current = screenWidthCm;
+  const poseRef = useRef<HeadPose | null>(null);
+  const trackerRef = useRef<HeadTracker | null>(null);
+
+  // Track the head with the webcam while fishtank VR is on.
+  useEffect(() => {
+    if (!vrOn) return;
+    setVrError('');
+    setVrStatus('starting');
+    poseRef.current = null;
+    const tracker = startHeadTracker({
+      onPose: (pose) => {
+        poseRef.current = pose;
+      },
+      onStatus: (status, error) => {
+        setVrStatus(status);
+        if (error) setVrError(error);
+      },
+    });
+    trackerRef.current = tracker;
+    return () => {
+      trackerRef.current = null;
+      poseRef.current = null;
+      tracker.stop();
+    };
+  }, [vrOn]);
+
+  const toggleVr = () => {
+    const next = !vrOn;
+    setVrOn(next);
+    try {
+      localStorage.setItem(VR_KEY, next ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  };
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host || !scene) return;
@@ -194,7 +279,11 @@ export function Scene3DCanvas({ source }: { source: string }) {
     model.position.sub(center);
     const holder = new THREE.Group();
     holder.add(model);
-    threeScene.add(holder);
+    // The stage places the model in the fishtank scene (centimeters); in
+    // normal mode it stays at identity so the old view is unchanged.
+    const stage = new THREE.Group();
+    stage.add(holder);
+    threeScene.add(stage);
 
     const camera = new THREE.PerspectiveCamera(40, width / height, radius * 0.01, radius * 100);
     camera.position.set(0, radius * 0.6, radius * 2.8);
@@ -318,7 +407,99 @@ export function Scene3DCanvas({ source }: { source: string }) {
     canvas.addEventListener('wheel', onWheel, { passive: false });
 
     let frame = 0;
+    let inVr = false;
+    let savedQuat: THREE.Quaternion | null = null;
+    let camX = 0;
+    let camY = 0;
+    let camZ = 60;
+    let lastT = performance.now();
     const loop = () => {
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - lastT) / 1000);
+      lastT = now;
+      const rect = size();
+      const cw = Math.max(1, Math.round(rect.width));
+      const ch = Math.max(1, Math.round(rect.height));
+      const pixelRatio = window.devicePixelRatio || 1;
+      if (
+        canvas.width !== Math.round(cw * pixelRatio) ||
+        canvas.height !== Math.round(ch * pixelRatio)
+      ) {
+        renderer.setSize(cw, ch);
+      }
+      if (vrOnRef.current) {
+        if (!inVr) {
+          inVr = true;
+          savedQuat = holder.quaternion.clone();
+        }
+        // The head position is in centimeters, relative to the screen center.
+        // Without a face the camera returns to a neutral spot in front of it.
+        const pose = poseRef.current;
+        const target = pose ?? { x: 0, y: 0, z: 60 };
+        const k = pose ? 1 : 1 - Math.exp(-dt * 4);
+        camX += (target.x - camX) * k;
+        camY += (target.y - camY) * k;
+        camZ += (target.z - camZ) * k;
+        camZ = Math.min(200, Math.max(5, camZ));
+
+        const W = Math.max(20, screenWidthRef.current);
+        const H = W * (ch / cw);
+        // Moving closer to the screen makes the model clearly larger.
+        const zoom = clamp(REFERENCE_DISTANCE_CM / camZ, ZOOM_MIN, ZOOM_MAX);
+        stage.scale.setScalar(((Math.min(W, H) * 0.34) / radius) * zoom);
+        stage.position.set(0, 0, -MODEL_DEPTH_CM);
+
+        // Head movement mostly turns the model in place so the sides can be
+        // inspected. Only a small part moves the eye sideways for parallax.
+        const yawDeg = clamp(-camX * HEAD_YAW_DEG_PER_CM, -HEAD_YAW_MAX_DEG, HEAD_YAW_MAX_DEG);
+        const pitchDeg = clamp(camY * HEAD_PITCH_DEG_PER_CM, -HEAD_PITCH_MAX_DEG, HEAD_PITCH_MAX_DEG);
+        holder.quaternion.setFromEuler(
+          new THREE.Euler(
+            THREE.MathUtils.degToRad(pitchDeg),
+            THREE.MathUtils.degToRad(yawDeg),
+            0,
+            'YXZ',
+          ),
+        );
+        const eyeX = camX * PARALLAX_DAMPING;
+        const eyeY = camY * PARALLAX_DAMPING;
+
+        // Off-axis (asymmetric) frustum: the eye moves slightly with the head
+        // and keeps looking straight ahead. The screen edges stay fixed.
+        camera.position.set(eyeX, eyeY, camZ);
+        camera.rotation.set(0, 0, 0);
+        camera.updateMatrixWorld();
+        const near = 1;
+        const far = 1000;
+        const s = near / camZ;
+        camera.projectionMatrix.makePerspective(
+          (-W / 2 - eyeX) * s,
+          (W / 2 - eyeX) * s,
+          (H / 2 - eyeY) * s,
+          (-H / 2 - eyeY) * s,
+          near,
+          far,
+        );
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+      } else {
+        if (inVr) {
+          inVr = false;
+          stage.scale.setScalar(1);
+          stage.position.set(0, 0, 0);
+          if (savedQuat) {
+            holder.quaternion.copy(savedQuat);
+            savedQuat = null;
+          }
+          camera.aspect = cw / ch;
+          camera.updateProjectionMatrix();
+        }
+        if (camera.aspect !== cw / ch) {
+          camera.aspect = cw / ch;
+          camera.updateProjectionMatrix();
+        }
+        camera.position.set(0, radius * 0.6, radius * 2.8);
+        camera.lookAt(0, 0, 0);
+      }
       renderer.render(threeScene, camera);
       frame = requestAnimationFrame(loop);
     };
@@ -343,7 +524,91 @@ export function Scene3DCanvas({ source }: { source: string }) {
     };
   }, [scene]);
 
-  return <div ref={hostRef} className="absolute inset-0" />;
+  return (
+    <div className="absolute inset-0">
+      <div ref={hostRef} className="absolute inset-0" />
+      <div
+        className="absolute top-12 right-3 z-20 flex flex-col items-end gap-2 text-xs"
+        style={{ color: 'var(--color-text-secondary)' }}
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleVr}
+            className="px-3 py-1.5 rounded-lg cursor-pointer"
+            style={{
+              background: vrOn ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+              color: vrOn ? 'var(--color-on-accent)' : 'var(--color-text)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            {vrOn ? 'Fishtank VR: aan' : 'Fishtank VR: uit'}
+          </button>
+          {vrOn && (
+            <button
+              type="button"
+              onClick={() => trackerRef.current?.calibrate()}
+              className="px-3 py-1.5 rounded-lg cursor-pointer"
+              style={{
+                background: 'var(--color-bg-tertiary)',
+                color: 'var(--color-text)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              Kalibreer
+            </button>
+          )}
+        </div>
+        {vrOn && (
+          <div
+            className="flex items-center gap-3 px-2.5 py-1.5 rounded-lg"
+            style={{
+              background: 'var(--color-bg-secondary)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <span>
+              {vrStatus === 'starting'
+                ? 'Camera start…'
+                : vrStatus === 'tracking'
+                  ? 'Hoofd gevolgd'
+                  : vrStatus === 'searching'
+                    ? 'Zoek gezicht…'
+                    : vrError || 'Fout'}
+            </span>
+            <label className="flex items-center gap-1">
+              Scherm
+              <input
+                type="number"
+                min={25}
+                max={150}
+                step={1}
+                value={screenWidthCm}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v >= 25 && v <= 150) {
+                    setScreenWidthCm(v);
+                    try {
+                      localStorage.setItem(VR_WIDTH_KEY, String(v));
+                    } catch {
+                      /* ignore */
+                    }
+                  }
+                }}
+                className="w-12 px-1 py-0.5 rounded outline-none text-center"
+                style={{
+                  background: 'var(--color-bg-tertiary)',
+                  color: 'var(--color-text)',
+                  border: '1px solid var(--color-border)',
+                }}
+              />
+              cm
+            </label>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function Scene3DButton({ source }: { source: string }) {

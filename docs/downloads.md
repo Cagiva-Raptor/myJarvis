@@ -17,7 +17,7 @@ processing happens on your local machine — the app connects to the backend you
 !!! info "Backend required"
     Start the backend before opening the desktop app. The quickstart script handles everything:
     ```bash
-    git clone https://github.com/my-jarvis/myJarvis.git && cd myJarvis
+    git clone https://github.com/Cagiva-Raptor/myJarvis.git && cd myJarvis
     ./scripts/quickstart.sh
     ```
 
@@ -25,14 +25,14 @@ processing happens on your local machine — the app connects to the backend you
 
 | Platform | Download | Notes |
 |----------|----------|-------|
-| macOS (Universal) | [:material-download: **myJarvis.dmg**](https://github.com/my-jarvis/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_universal.dmg) | Apple Silicon + Intel |
-| Windows (64-bit) | [:material-download: **myJarvis-setup.exe**](https://github.com/my-jarvis/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_x64-setup.exe) | Windows 10+ |
-| Linux (DEB) | [:material-download: **myJarvis.deb**](https://github.com/my-jarvis/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_amd64.deb) | Ubuntu, Debian |
-| Linux (RPM) | [:material-download: **myJarvis.rpm**](https://github.com/my-jarvis/myJarvis/releases/download/desktop-v1.0.2/myJarvis-1.0.1-1.x86_64.rpm) | Fedora, RHEL |
-| Linux (AppImage) | [:material-download: **myJarvis.AppImage**](https://github.com/my-jarvis/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_amd64.AppImage) | Any distro |
+| macOS (Universal) | [:material-download: **myJarvis.dmg**](https://github.com/Cagiva-Raptor/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_universal.dmg) | Apple Silicon + Intel |
+| Windows (64-bit) | [:material-download: **myJarvis-setup.exe**](https://github.com/Cagiva-Raptor/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_x64-setup.exe) | Windows 10+ |
+| Linux (DEB) | [:material-download: **myJarvis.deb**](https://github.com/Cagiva-Raptor/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_amd64.deb) | Ubuntu, Debian |
+| Linux (RPM) | [:material-download: **myJarvis.rpm**](https://github.com/Cagiva-Raptor/myJarvis/releases/download/desktop-v1.0.2/myJarvis-1.0.1-1.x86_64.rpm) | Fedora, RHEL |
+| Linux (AppImage) | [:material-download: **myJarvis.AppImage**](https://github.com/Cagiva-Raptor/myJarvis/releases/download/desktop-v1.0.2/myJarvis_1.0.1_amd64.AppImage) | Any distro |
 
 !!! tip "All releases"
-    Browse all versions on the [GitHub Releases](https://github.com/my-jarvis/myJarvis/releases) page.
+    Browse all versions on the [GitHub Releases](https://github.com/Cagiva-Raptor/myJarvis/releases) page.
 
 ### macOS: "app is damaged" fix
 
@@ -69,7 +69,7 @@ The backend (Ollama, Python API server, inference) runs separately on your machi
 ### Build from source
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis/desktop
 npm install
 npm run tauri build
@@ -87,7 +87,7 @@ your machine and the frontend connects via `localhost`.
 ### One-command setup
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis
 ./scripts/quickstart.sh
 ```
@@ -107,7 +107,7 @@ If you prefer to run each step yourself:
 === "Step 1: Clone and install"
 
     ```bash
-    git clone https://github.com/my-jarvis/myJarvis.git
+    git clone https://github.com/Cagiva-Raptor/myJarvis.git
     cd myJarvis
     uv sync --extra desktop
     cd frontend && npm install && cd ..
@@ -154,7 +154,7 @@ programmatically. Every feature is accessible from the terminal.
 ### Install
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis
 uv sync
 ```
@@ -202,7 +202,7 @@ For programmatic access, the `Jarvis` class provides a high-level sync API.
 ### Install
 
 ```bash
-git clone https://github.com/my-jarvis/myJarvis.git
+git clone https://github.com/Cagiva-Raptor/myJarvis.git
 cd myJarvis
 uv sync
 ```

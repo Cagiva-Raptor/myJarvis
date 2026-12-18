@@ -21,8 +21,11 @@ import {
   Play,
   Hand,
   ChevronDown,
+  Laptop,
+  Wrench,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
+import { getSessionToken } from '../lib/auth';
 import { UsersSettings } from '../components/UsersSettings';
 import {
   INPUT_KEY,
@@ -39,6 +42,12 @@ import {
   fetchSpeechHealth,
   fetchTtsHealth,
   fetchTtsEngines,
+  fetchWindowsHudInstaller,
+  fetchMacHudInstaller,
+  closeNativeHud,
+  closeWindowsNativeHud,
+  openNativeHud,
+  openWindowsNativeHud,
   synthesizeSpeech,
   getMemoryStats,
   getInferenceSource,
@@ -57,6 +66,11 @@ import {
   fetchToolCredentialStatus,
   saveToolCredentials,
   deleteToolCredential,
+  fetchScreenStatus,
+  setScreenMode,
+  stopScreenAgent,
+  resetScreenAgent,
+  type ScreenAgentStatus,
   isTauri,
   type InferenceSource,
   type MemoryStats,
@@ -66,27 +80,77 @@ import {
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 import { HandControlDemo } from '../components/HandControlDemo';
 import { readHand3DCal } from '../lib/hand3d';
+import { useSpeech } from '../hooks/useSpeech';
+import { useTtsStore } from '../lib/tts';
 import { isEmbedOnlyModel } from '../lib/model-capabilities';
-import { LANGUAGES } from '../lib/language';
+import { LANGUAGES, detectLanguage, type LanguageCode } from '../lib/language';
+import { CopyMessageButton } from '../components/Chat/MessageBubble';
+import { SpeakMessageButton } from '../components/Chat/SpeakMessageButton';
+import { TranslateMessageButton } from '../components/Chat/TranslateMessageButton';
+import {
+  hudPopupFeatures,
+  hudWindowPosition,
+  hudWindowSizeForHud,
+  readHudWindowPos,
+} from '../lib/hudWindow';
 
 const CLOUD_KEY_STATUS_CHANGED = 'myjarvis-cloud-key-status-changed';
 
 // Fallback when the server cannot list its voices: Supertonic 3's built-ins.
 const DEFAULT_TTS_VOICES = ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'];
 
-const VOICE_ENGINE_LABELS: Array<{ id: string; label: string }> = [
-  { id: 'libra', label: 'Libra TTS' },
-  { id: 'pocket_tts', label: 'Pocket TTS (Dutch, daan)' },
-  { id: 'local', label: 'Local (Supertonic)' },
-  { id: 'openai_tts', label: 'OpenAI TTS' },
-  { id: 'piper', label: 'Piper (local, Flemish)' },
-  { id: 'cartesia', label: 'Cartesia' },
+type VoiceEngineLocation = 'local' | 'online';
+
+const VOICE_ENGINE_LABELS: Array<{ id: string; label: string; location: VoiceEngineLocation }> = [
+  { id: 'libra', label: 'Libra TTS', location: 'local' },
+  { id: 'pocket_tts', label: 'Pocket TTS (Dutch, daan)', location: 'local' },
+  { id: 'local', label: 'Local (Supertonic)', location: 'local' },
+  { id: 'openai_tts', label: 'OpenAI TTS', location: 'online' },
+  { id: 'piper', label: 'Piper (local, offline)', location: 'local' },
+  { id: 'cartesia', label: 'Cartesia', location: 'online' },
 ];
+
+// Native select options cannot hold SVG icons, so use a glyph there.
+const ENGINE_GLYPH: Record<VoiceEngineLocation, string> = { local: '💻', online: '🌐' };
+
+function engineLocation(id: string | undefined): VoiceEngineLocation | null {
+  if (!id) return null;
+  return VOICE_ENGINE_LABELS.find((engine) => engine.id === id)?.location ?? null;
+}
+
+function TtsLocationIcon({ id, size = 14 }: { id?: string; size?: number }) {
+  const location = engineLocation(id);
+  if (!location) return null;
+  const Icon = location === 'online' ? Globe : Laptop;
+  return (
+    <span
+      className="inline-flex shrink-0"
+      title={location === 'online' ? 'Online TTS' : 'Local TTS'}
+      aria-label={location === 'online' ? 'Online' : 'Local'}
+      style={{ color: location === 'local' ? 'var(--color-success)' : 'var(--color-accent)' }}
+    >
+      <Icon size={size} aria-hidden />
+    </span>
+  );
+}
 
 function ttsVoiceLabel(id: string): string {
   const match = /^([MF])(\d)$/.exec(id);
   if (!match) return id;
   return `${id} (${match[1] === 'M' ? 'male' : 'female'})`;
+}
+
+/** Language heard by speech-to-text, else detected from the text, else the setting. */
+function resolveSpeechTestLanguage(
+  heard: string | null | undefined,
+  text: string,
+  fallback: string,
+): LanguageCode | null {
+  const code = (heard || '').toLowerCase().slice(0, 2);
+  if (code === 'nl' || code === 'en' || code === 'es') return code;
+  const detected = detectLanguage(text);
+  if (detected) return detected;
+  return fallback === 'auto' ? null : (fallback as LanguageCode);
 }
 
 function OllamaModelList() {
@@ -557,16 +621,31 @@ const slugify = (text: string) =>
  * page stays short. Open it with the header button, or go straight to it with
  * a hash link such as /settings#hand-control.
  */
+/** Subtle mark: this setting stays on this device and does not follow the user. */
+function DeviceTag() {
+  return (
+    <span
+      className="inline-flex items-center gap-1 text-[10px] font-normal whitespace-nowrap"
+      title="Saved on this device only; not shared with your user profile"
+      style={{ color: 'var(--color-text-tertiary)', opacity: 0.8 }}
+    >
+      <Laptop size={10} /> this device
+    </span>
+  );
+}
+
 function Section({
   title,
   children,
   id,
   collapsible: collapsibleProp,
+  device,
 }: {
   title: string;
   children: React.ReactNode;
   id?: string;
   collapsible?: boolean;
+  device?: boolean;
 }) {
   const rows = Children.toArray(children).filter(Boolean);
   const collapsible = collapsibleProp ?? rows.length > 3;
@@ -606,8 +685,9 @@ function Section({
           className="flex items-center justify-between gap-3 w-full text-left cursor-pointer"
           style={{ marginBottom: open ? 16 : 0 }}
         >
-          <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+          <h3 className="text-sm font-semibold inline-flex items-center gap-2" style={{ color: 'var(--color-text)' }}>
             {title}
+            {device && <DeviceTag />}
           </h3>
           <ChevronDown
             size={16}
@@ -619,8 +699,9 @@ function Section({
           />
         </button>
       ) : (
-        <h3 className="text-sm font-semibold mb-4" style={{ color: 'var(--color-text)' }}>
+        <h3 className="text-sm font-semibold mb-4 inline-flex items-center gap-2" style={{ color: 'var(--color-text)' }}>
           {title}
+          {device && <DeviceTag />}
         </h3>
       )}
       <div id={`${anchor}-body`} hidden={collapsible && !open}>
@@ -630,17 +711,132 @@ function Section({
   );
 }
 
-function SettingRow({ label, description, descriptionColor, children }: { label: string; description?: React.ReactNode; descriptionColor?: string; children: React.ReactNode }) {
+function SettingRow({ label, description, descriptionColor, device, children }: { label: React.ReactNode; description?: React.ReactNode; descriptionColor?: string; device?: boolean; children: React.ReactNode }) {
   return (
     <div className="setting-row flex items-center justify-between py-3">
       <div className="min-w-0">
-        <div className="text-sm" style={{ color: 'var(--color-text)' }}>{label}</div>
+        <div className="text-sm inline-flex flex-wrap items-center gap-2" style={{ color: 'var(--color-text)' }}>{label}{device && <DeviceTag />}</div>
         {description && (
           <div className="text-xs mt-0.5 break-words" style={{ color: descriptionColor ?? 'var(--color-text-tertiary)' }}>{description}</div>
         )}
       </div>
       <div>{children}</div>
     </div>
+  );
+}
+
+/** Screen control: mode switch, emergency stop and a hint of voice commands. */
+function ScreenControlSection() {
+  const [status, setStatus] = useState<ScreenAgentStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setStatus(await fetchScreenStatus());
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const changeMode = async (mode: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await setScreenMode(mode);
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleStop = async () => {
+    if (!status || busy) return;
+    setBusy(true);
+    try {
+      if (status.stopped) await resetScreenAgent();
+      else await stopScreenAgent();
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const modes = [
+    { id: 'drive', label: 'Drive', hint: 'Uitvoeren' },
+    { id: 'dry_run', label: 'Dry run', hint: 'Alleen plannen' },
+    { id: 'guide', label: 'Guide', hint: 'Alleen uitleg' },
+  ];
+
+  return (
+    <>
+      <SettingRow
+        label="Mode"
+        description="Drive runs actions. Dry run only plans them. Guide explains them and blocks clicks and typing."
+      >
+        <div className="flex items-center gap-1.5">
+          {modes.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => void changeMode(m.id)}
+              disabled={busy || !status}
+              aria-pressed={status?.mode === m.id}
+              title={m.hint}
+              className="text-xs px-2.5 py-1 rounded-lg cursor-pointer"
+              style={{
+                background: status?.mode === m.id ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                color: status?.mode === m.id ? 'var(--color-on-accent)' : 'var(--color-text)',
+                opacity: busy || !status ? 0.6 : 1,
+              }}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </SettingRow>
+      <SettingRow
+        label={status?.stopped ? 'Screen control is stopped' : 'Emergency stop'}
+        description={
+          status?.stopped
+            ? 'All screen actions are blocked until you press Reset.'
+            : 'Blocks every screen action immediately, including voice commands.'
+        }
+      >
+        <button
+          type="button"
+          onClick={() => void toggleStop()}
+          disabled={busy || !status}
+          aria-pressed={status?.stopped ?? false}
+          className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg cursor-pointer"
+          style={{
+            background: status?.stopped ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+            color: status?.stopped ? 'var(--color-on-accent)' : 'var(--color-text)',
+            opacity: busy || !status ? 0.6 : 1,
+          }}
+        >
+          {status?.stopped ? 'Reset' : 'Stop'}
+        </button>
+      </SettingRow>
+      <SettingRow
+        label="Voice commands"
+        description={'Say "scroll down", "scroll omlaag", "klik", "open Safari", "volgende tab" or "typ appeltaart". These run directly, without a model. Screen control only works in the browser on this Mac (127.0.0.1) or in the desktop app; a HUD on another device cannot act on this Mac.'}
+      >
+        <span
+          className="text-xs"
+          style={{ color: status?.stopped ? 'var(--color-error)' : 'var(--color-accent)' }}
+        >
+          {status
+            ? status.stopped
+              ? 'Stopped'
+              : status.mode === 'dry_run'
+                ? 'Dry run'
+                : status.mode === 'guide'
+                  ? 'Guide'
+                  : 'Ready'
+            : '…'}
+        </span>
+      </SettingRow>
+    </>
   );
 }
 
@@ -749,6 +945,51 @@ export function SettingsPage() {
   const [outputDevice, setOutputDevice] = useState(() => preferredOutputDevice());
   const [testingAudio, setTestingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [speechTestText, setSpeechTestText] = useState<string | null>(null);
+  const [speechTestLanguage, setSpeechTestLanguage] = useState<LanguageCode | null>(null);
+  const speechTestId = 'settings-speech-test';
+
+  const readSpeechTestAloud = useCallback((text: string, heard?: string | null) => {
+    const language = resolveSpeechTestLanguage(heard, text, settings.speechLanguage);
+    setSpeechTestText(text);
+    setSpeechTestLanguage(language);
+    const voiceId = language ? settings.voiceIds?.[language] : undefined;
+    const tts = useTtsStore.getState();
+    tts.stop();
+    void tts.speak(speechTestId, text, { voiceId, language: language ?? undefined });
+  }, [settings.speechLanguage, settings.voiceIds]);
+
+  const {
+    state: speechTestState,
+    error: speechTestSpeechError,
+    startRecording: startSpeechTestRecording,
+    stopRecording: stopSpeechTestRecording,
+    getLastLanguage,
+  } = useSpeech({
+    autoStopOnSilence: settings.voiceAutoSend,
+    skipInstantCommands: true,
+    onTranscript: (text, language) => {
+      const trimmed = text.trim();
+      if (trimmed) readSpeechTestAloud(trimmed, language);
+    },
+  });
+
+  const handleSpeechTest = useCallback(async () => {
+    if (speechTestState === 'recording') {
+      try {
+        const text = (await stopSpeechTestRecording()).trim();
+        if (text) readSpeechTestAloud(text, getLastLanguage());
+      } catch {
+        /* error shown under the test row */
+      }
+      return;
+    }
+    if (speechTestState !== 'idle') return;
+    useTtsStore.getState().stop();
+    setSpeechTestText(null);
+    setSpeechTestLanguage(null);
+    await startSpeechTestRecording();
+  }, [speechTestState, stopSpeechTestRecording, readSpeechTestAloud, getLastLanguage, startSpeechTestRecording]);
 
   useEffect(() => {
     let alive = true;
@@ -971,17 +1212,47 @@ export function SettingsPage() {
             <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
               Settings
             </h1>
-            {saved && (
-              <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-full" style={{
-                background: 'var(--color-accent-subtle)',
-                color: 'var(--color-success)',
-              }}>
-                <Check size={12} /> Saved
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {saved && (
+                <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-full" style={{
+                  background: 'var(--color-accent-subtle)',
+                  color: 'var(--color-success)',
+                }}>
+                  <Check size={12} /> Saved
+                </span>
+              )}
+              <Link
+                to="/server-info"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
+                style={{
+                  background: 'var(--color-accent-subtle)',
+                  color: 'var(--color-accent)',
+                  border: '1px solid color-mix(in srgb, var(--color-accent) 40%, transparent)',
+                }}
+                title="Server CPU, memory and top processes"
+              >
+                <Info size={12} /> Server
+              </Link>
+              <Link
+                to="/tools"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
+                style={{
+                  background: 'var(--color-accent-subtle)',
+                  color: 'var(--color-accent)',
+                  border: '1px solid color-mix(in srgb, var(--color-accent) 40%, transparent)',
+                }}
+                title="Show all tools Jarvis can use (T)"
+              >
+                <Wrench size={12} /> Tools
+              </Link>
+            </div>
           </div>
           <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
             App preferences — appearance, model defaults, keyboard shortcuts, and data management.
+          </p>
+          <p className="text-[11px] mt-1.5 inline-flex items-center gap-1.5" style={{ color: 'var(--color-text-tertiary)' }}>
+            <Laptop size={11} />
+            Settings are saved per user and follow you to every device. Rows marked with this icon apply only to this device.
           </p>
         </header>
 
@@ -1010,7 +1281,7 @@ export function SettingsPage() {
                 })}
               </div>
             </SettingRow>
-            <SettingRow label="Font size">
+            <SettingRow label="Font size" device>
               <select
                 value={settings.fontSize}
                 onChange={(e) => { updateSettings({ fontSize: e.target.value as any }); showSaved(); }}
@@ -1029,6 +1300,7 @@ export function SettingsPage() {
             <SettingRow
               label="Context Field text size"
               description="Size of the labels, snippets and mail bodies in the Context Field detail pane"
+              device
             >
               <div className="flex items-center gap-3">
                 <input
@@ -1056,6 +1328,7 @@ export function SettingsPage() {
             <SettingRow
               label="Menu over the page"
               description="The left menu opens over the page instead of pushing the page to the right. Click next to the menu to close it."
+              device
             >
               <button
                 onClick={() => {
@@ -1085,6 +1358,7 @@ export function SettingsPage() {
             <SettingRow
               label="Close the menu after a click"
               description="When the left menu is open, opening a chat or another view (Inbox, Cameras, ...) closes it again. Off keeps the menu open."
+              device
             >
               <button
                 onClick={() => {
@@ -1139,6 +1413,7 @@ export function SettingsPage() {
             <SettingRow
               label="Background scan beam"
               description="The light band that scrolls down the backdrop. Turn it off to save GPU work."
+              device
             >
               <button
                 onClick={() => {
@@ -1166,7 +1441,7 @@ export function SettingsPage() {
           </Section>
 
           {/* HUD orb */}
-          <Section title="HUD orb">
+          <Section title="HUD orb" device>
             <SettingRow
               label="Anchor corner"
               description="The corner the orb keeps its distance from. Change the corner and the orb stays on the same spot."
@@ -1196,10 +1471,620 @@ export function SettingsPage() {
                 <option value="bottom-left">Bottom left</option>
               </select>
             </SettingRow>
+            <SettingRow
+              label="HUD undocked"
+              description="When on, the orb lives in its own floating window. When off, it sits on the main page."
+            >
+              <button
+                onClick={async () => {
+                  const next = !(settings.hudUndocked ?? false);
+                  updateSettings({ hudUndocked: next });
+                  try {
+                    localStorage.setItem('myjarvis-hud-undocked', next ? '1' : '0');
+                    localStorage.setItem('myjarvis-hud-manual-ts', String(Date.now()));
+                    if (!next) localStorage.removeItem('myjarvis-hud-auto-undocked');
+                    window.dispatchEvent(new StorageEvent('storage', { key: 'myjarvis-hud-undocked', newValue: next ? '1' : '0' }));
+                  } catch {
+                    /* ignore */
+                  }
+                  const isTauri = !!(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+                  if (isTauri) {
+                    if (next) {
+                      void import('@tauri-apps/api/webviewWindow').then(async ({ WebviewWindow }) => {
+                        const existing = await WebviewWindow.getByLabel?.('jarvis-hud');
+                        if (!existing) {
+                          new WebviewWindow('jarvis-hud', {
+                            url: '/hud',
+                            title: 'Jarvis HUD',
+                            ...hudWindowSizeForHud(),
+                            transparent: true,
+                            alwaysOnTop: true,
+                            decorations: false,
+                            skipTaskbar: true,
+                            resizable: true,
+                            ...hudWindowPosition(),
+                          });
+                        } else {
+                          await existing.show?.();
+                          await existing.setFocus?.();
+                        }
+                      }).catch(() => {});
+                    } else {
+                      void import('@tauri-apps/api/webviewWindow').then(async ({ WebviewWindow }) => {
+                        const w = await WebviewWindow.getByLabel?.('jarvis-hud');
+                        if (w) await w.close();
+                      }).catch(() => {});
+                    }
+                  } else if (next) {
+                    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+                    const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || '');
+                    const nativeOn = settings.hudNativeApp !== false;
+                    const pos = readHudWindowPos();
+                    const size = hudWindowSizeForHud();
+                    const hudUrl = `${window.location.origin}/hud`;
+                    const apiBase = (settings.apiUrl || window.location.origin).replace(/\/+$/, '');
+                    let openedNative = false;
+                    if (nativeOn && isMac) {
+                      try {
+                        const result = await openNativeHud({
+                          x: pos?.x ?? null,
+                          y: pos?.y ?? null,
+                          width: size.width,
+                          height: size.height,
+                          settings: { ...settings, hudUndocked: true },
+                          sessionToken: getSessionToken(),
+                        });
+                        openedNative = result.opened;
+                      } catch {
+                        openedNative = false;
+                      }
+                    } else if (nativeOn && isWindows) {
+                      openedNative = await openWindowsNativeHud({
+                        url: `${hudUrl}?native=1`,
+                        apiBase,
+                        x: pos?.x ?? null,
+                        y: pos?.y ?? null,
+                        width: size.width,
+                        height: size.height,
+                        settings: { ...settings, hudUndocked: true },
+                        sessionToken: getSessionToken(),
+                      });
+                    }
+                    if (openedNative) {
+                      try {
+                        localStorage.setItem('myjarvis-hud-native-mode', '1');
+                        localStorage.setItem('myjarvis-hud-native-opened', String(Date.now()));
+                      } catch {
+                        /* ignore */
+                      }
+                    } else {
+                      try {
+                        localStorage.removeItem('myjarvis-hud-native-mode');
+                        localStorage.removeItem('myjarvis-hud-native-opened');
+                      } catch {
+                        /* ignore */
+                      }
+                      const popup = window.open(hudUrl, 'jarvis-hud', hudPopupFeatures());
+                      if (!popup) {
+                        // Popup blocked: go back to docked instead of hiding the orb.
+                        updateSettings({ hudUndocked: false });
+                        try {
+                          localStorage.setItem('myjarvis-hud-undocked', '0');
+                        } catch {
+                          /* ignore */
+                        }
+                        window.dispatchEvent(
+                          new StorageEvent('storage', { key: 'myjarvis-hud-undocked', newValue: '0' }),
+                        );
+                      }
+                    }
+                  } else {
+                    try {
+                      localStorage.removeItem('myjarvis-hud-native-mode');
+                      localStorage.removeItem('myjarvis-hud-native-opened');
+                    } catch {
+                      /* ignore */
+                    }
+                    await closeNativeHud();
+                    await closeWindowsNativeHud();
+                    const popup = window.open('', 'jarvis-hud');
+                    popup?.close();
+                  }
+                  showSaved();
+                }}
+                aria-pressed={settings.hudUndocked ?? false}
+                aria-label="HUD undocked"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.hudUndocked ?? false)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.hudUndocked ?? false)
+                      ? 'translateX(20px)'
+                      : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Use native macOS app for undocked HUD"
+              description="When on, undocking opens the transparent, borderless native app instead of a browser popup. Requires the myJarvis desktop app."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ hudNativeApp: !(settings.hudNativeApp ?? true) });
+                  showSaved();
+                }}
+                aria-pressed={settings.hudNativeApp ?? true}
+                aria-label="Use native macOS app for undocked HUD"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.hudNativeApp ?? true)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.hudNativeApp ?? true)
+                      ? 'translateX(20px)'
+                      : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Auto-undock HUD on minimize"
+              description="When on, minimizing the main window undocks the HUD into its floating window; restoring the window docks it again."
+            >
+              <button
+                onClick={() => {
+                  updateSettings({ hudAutoUndockOnMinimize: !(settings.hudAutoUndockOnMinimize ?? false) });
+                  showSaved();
+                }}
+                aria-pressed={settings.hudAutoUndockOnMinimize ?? false}
+                aria-label="Auto-undock HUD on minimize"
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: (settings.hudAutoUndockOnMinimize ?? false)
+                    ? 'var(--color-accent)'
+                    : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: (settings.hudAutoUndockOnMinimize ?? false)
+                      ? 'translateX(20px)'
+                      : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            {/Win/i.test(navigator.platform || navigator.userAgent) && (
+              <SettingRow
+                label="Windows always-on-top HUD"
+                description="Download Install-JarvisHUD.ps1 and run it once. It installs the borderless HUD app and starts it in the background."
+              >
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const template = await fetchWindowsHudInstaller();
+                      const baseUrl = window.location.origin.replace(/'/g, "''");
+                      const apiKey = String(settings.apiKey || '').replace(/'/g, "''");
+                      const script = template
+                        .replace(/__JARVIS_BASE_URL__/g, baseUrl)
+                        .replace(/__JARVIS_API_KEY__/g, apiKey);
+                      const blob = new Blob([script], { type: 'text/plain' });
+                      const url = URL.createObjectURL(blob);
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = 'Install-JarvisHUD.ps1';
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                      URL.revokeObjectURL(url);
+                      showSaved();
+                    } catch {
+                      /* ignore download errors */
+                    }
+                  }}
+                  className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg cursor-pointer"
+                  style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+                >
+                  <Download size={12} /> Download installer
+                </button>
+              </SettingRow>
+            )}
+            {/Mac/i.test(navigator.platform || navigator.userAgent) && (
+              <SettingRow
+                label="macOS always-on-top HUD"
+                description="Download Install-JarvisHUD.sh and run it once in Terminal (bash Install-JarvisHUD.sh). It builds the borderless HUD app."
+              >
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const script = await fetchMacHudInstaller();
+                      const blob = new Blob([script], { type: 'text/plain' });
+                      const url = URL.createObjectURL(blob);
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = 'Install-JarvisHUD.sh';
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                      URL.revokeObjectURL(url);
+                      showSaved();
+                    } catch {
+                      /* ignore download errors */
+                    }
+                  }}
+                  className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg cursor-pointer"
+                  style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+                >
+                  <Download size={12} /> Download installer
+                </button>
+              </SettingRow>
+            )}
+          </Section>
+
+          {/* Speech */}
+          <Section title="Speech">
+            <SettingRow label="Speech-to-Text" description="Enable microphone input for voice dictation">
+              <button
+                onClick={() => { updateSettings({ speechEnabled: !settings.speechEnabled }); showSaved(); }}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.speechEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.speechEnabled ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow
+              label="Test speech"
+              description="Record a phrase, show the text and read it back. This does not run commands or send a message."
+            >
+              <button
+                type="button"
+                onClick={() => void handleSpeechTest()}
+                disabled={speechTestState === 'transcribing'}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg cursor-pointer"
+                style={{
+                  background: speechTestState === 'recording' ? 'var(--color-error)' : 'var(--color-accent)',
+                  color: speechTestState === 'recording' ? 'white' : 'var(--color-on-accent)',
+                  opacity: speechTestState === 'transcribing' ? 0.5 : 1,
+                }}
+              >
+                <Mic size={12} />
+                {speechTestState === 'recording' ? 'Stop' : speechTestState === 'transcribing' ? 'Transcribing...' : 'Test speech'}
+              </button>
+            </SettingRow>
+            {speechTestText && (
+              <div className="-mt-2 pb-2 px-1">
+                <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                  Heard: “{speechTestText}”
+                </div>
+                <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                  <CopyMessageButton content={speechTestText} />
+                  <TranslateMessageButton content={speechTestText} />
+                  <SpeakMessageButton
+                    messageId={speechTestId}
+                    content={speechTestText}
+                    language={speechTestLanguage ?? undefined}
+                    showLanguage
+                    alwaysVisible
+                  />
+                </div>
+              </div>
+            )}
+            {speechTestSpeechError && (
+              <div className="text-xs -mt-2 pb-2 px-1" style={{ color: 'var(--color-error)' }}>
+                {speechTestSpeechError}
+              </div>
+            )}
+            <SettingRow
+              label="Default chat language"
+              description="Language a new chat starts in. Each chat stays locked to it until you switch it."
+            >
+              <select
+                value={settings.defaultChatLanguage ?? 'auto'}
+                onChange={(e) => {
+                  updateSettings({ defaultChatLanguage: e.target.value as 'auto' | LanguageCode });
+                  showSaved();
+                }}
+                className="text-xs rounded-lg px-2 py-1.5 outline-none cursor-pointer"
+                style={{
+                  background: 'var(--color-input-bg)',
+                  color: 'var(--color-text)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                <option value="auto">Auto (first input)</option>
+                {LANGUAGES.map(({ code, native }) => (
+                  <option key={code} value={code}>
+                    {native}
+                  </option>
+                ))}
+              </select>
+            </SettingRow>
+            <SettingRow label="Auto-send after silence" description="Stop recording and send automatically when you stop speaking">
+              <button
+                onClick={() => { updateSettings({ voiceAutoSend: !settings.voiceAutoSend }); showSaved(); }}
+                disabled={!settings.speechEnabled}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.voiceAutoSend && settings.speechEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                  opacity: settings.speechEnabled ? 1 : 0.4,
+                  cursor: settings.speechEnabled ? 'pointer' : 'default',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.voiceAutoSend && settings.speechEnabled ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow label="Text-to-Speech" description="Show a read-aloud button on assistant replies">
+              <button
+                onClick={() => { updateSettings({ voiceOutputEnabled: !settings.voiceOutputEnabled }); showSaved(); }}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.voiceOutputEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.voiceOutputEnabled ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow label="Speak replies to spoken questions" description="Read a reply aloud only when you asked by voice. Typed questions stay silent.">
+              <button
+                onClick={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
+                disabled={!settings.voiceOutputEnabled}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.voiceAutoplay && settings.voiceOutputEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                  opacity: settings.voiceOutputEnabled ? 1 : 0.4,
+                  cursor: settings.voiceOutputEnabled ? 'pointer' : 'default',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.voiceAutoplay && settings.voiceOutputEnabled ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            <SettingRow label="Voice" description="Backend and voice used for spoken replies">
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{
+                    background: ttsBackend?.available ? 'var(--color-success)' : 'var(--color-text-tertiary)',
+                  }}
+                />
+                <span className="text-xs inline-flex items-center gap-1.5" style={{ color: 'var(--color-text-secondary)' }}>
+                  {ttsBackend?.available && <TtsLocationIcon id={ttsBackend.backend} />}
+                  {ttsBackend === null ? 'Checking...'
+                    : ttsBackend.available ? `${ttsBackend.backend}${ttsBackend.voice_id ? ` / ${ttsBackend.voice_id}` : ''}`
+                    : 'Not configured'}
+                </span>
+              </div>
+            </SettingRow>
+            {VOICE_ENGINE_LABELS.map(({ id, label }) => {
+              const info = voiceEngines.find((e) => e.id === id);
+              const enabled = settings.voiceEnginesEnabled?.[id] ?? true;
+              const available = info?.available === true;
+              return (
+                <SettingRow
+                  key={`engine-${id}`}
+                  label={
+                    <span className="inline-flex items-center gap-1.5">
+                      <TtsLocationIcon id={id} />
+                      {label}
+                    </span>
+                  }
+                  description={voiceEngines.length === 0
+                    ? 'Checking availability...'
+                    : available ? 'Available on this server' : 'Not available right now; the default voice is used'}
+                  descriptionColor={voiceEngines.length === 0 || available ? undefined : '#f59e0b'}
+                >
+                  <button
+                    disabled={!available}
+                    onClick={() => {
+                      if (!available) return;
+                      updateSettings({ voiceEnginesEnabled: { ...settings.voiceEnginesEnabled, [id]: !enabled } });
+                      showSaved();
+                    }}
+                    className="relative w-11 h-6 rounded-full transition-colors"
+                    style={{
+                      background: enabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                      opacity: available ? 1 : 0.4,
+                      cursor: available ? 'pointer' : 'not-allowed',
+                    }}
+                    aria-pressed={enabled}
+                  >
+                    <span
+                      className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                      style={{
+                        transform: enabled ? 'translateX(20px)' : 'translateX(0)',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                      }}
+                    />
+                  </button>
+                </SettingRow>
+              );
+            })}
+            <SettingRow
+              label="Reply in the language of the question"
+              description="Detects Dutch, English or Spanish and instructs the model to answer in that same language"
+            >
+              <button
+                onClick={() => { updateSettings({ replyInInputLanguage: !settings.replyInInputLanguage }); showSaved(); }}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.replyInInputLanguage ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.replyInInputLanguage ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
+            {LANGUAGES.map(({ code, label, native }) => (
+              <SettingRow
+                key={code}
+                label={`${label} voice`}
+                description={previewError?.code === code
+                  ? previewError.message
+                  : `Voice used when a reply in ${native} is read aloud`}
+                descriptionColor={previewError?.code === code ? 'var(--color-error)' : undefined}
+              >
+                <select
+                  value={settings.voiceEngines?.[code] ?? ''}
+                  onChange={(e) => {
+                    // A voice id from one engine does not exist in another, so reset it.
+                    updateSettings({
+                      voiceEngines: { ...settings.voiceEngines, [code]: e.target.value },
+                      voiceIds: { ...settings.voiceIds, [code]: '' },
+                    });
+                    showSaved();
+                  }}
+                  className="w-36 px-2 py-1.5 mr-2 rounded-lg text-xs outline-none cursor-pointer"
+                  style={{
+                    background: 'var(--color-bg-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text)',
+                  }}
+                  aria-label={`Engine for ${label}`}
+                >
+                  <option value="">
+                    {engineLocation(ttsBackend?.backend) ? `${ENGINE_GLYPH[engineLocation(ttsBackend?.backend)!]} ` : ''}
+                    Default engine
+                  </option>
+                  {VOICE_ENGINE_LABELS.map(({ id, label: engineLabel, location }) => {
+                    const info = voiceEngines.find((e) => e.id === id);
+                    const enabled = settings.voiceEnginesEnabled?.[id] ?? true;
+                    const usable = enabled && info?.available === true;
+                    return (
+                      <option key={id} value={id} disabled={!usable}>
+                        {ENGINE_GLYPH[location]} {engineLabel}{usable ? '' : ' (unavailable)'}
+                      </option>
+                    );
+                  })}
+                </select>
+                <select
+                  value={settings.voiceIds?.[code] ?? ''}
+                  onChange={(e) => {
+                    updateSettings({ voiceIds: { ...settings.voiceIds, [code]: e.target.value } });
+                    showSaved();
+                  }}
+                  className="w-44 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
+                  style={{
+                    background: 'var(--color-bg-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  <option value="">
+                    Default{ttsBackend?.voice_id ? ` (${ttsBackend.voice_id})` : ''}
+                  </option>
+                  {(() => {
+                    const engineId = settings.voiceEngines?.[code];
+                    const engineInfo = engineId
+                      ? voiceEngines.find((e) => e.id === engineId)
+                      : undefined;
+                    const list = engineId
+                      ? engineInfo?.voices ?? []
+                      : ttsBackend?.voices?.length ? ttsBackend.voices : DEFAULT_TTS_VOICES;
+                    // Cartesia and others publish a name per voice; show it
+                    // instead of the raw id.
+                    const names = engineInfo?.voice_names;
+                    return list.map((id) => (
+                      <option key={id} value={id}>{names?.[id] ?? ttsVoiceLabel(id)}</option>
+                    ));
+                  })()}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void playVoicePreview(settings.voiceIds?.[code] || undefined, code, settings.voiceEngines?.[code] || undefined)}
+                  disabled={previewingVoice !== null || !ttsBackend?.available}
+                  title="Preview this voice"
+                  className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
+                  style={{
+                    background: 'var(--color-bg-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text)',
+                    opacity: (previewingVoice !== null || !ttsBackend?.available) ? 0.5 : 1,
+                  }}
+                >
+                  <Play size={12} />
+                  {previewingVoice === (settings.voiceIds?.[code] || 'default') ? '...' : 'Play'}
+                </button>
+              </SettingRow>
+            ))}
+            <SettingRow label="Backend status" description="Requires Whisper, Deepgram, or another speech backend">
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{
+                    background: speechBackendAvailable === true ? 'var(--color-success)'
+                      : speechBackendAvailable === false ? 'var(--color-text-tertiary)'
+                      : 'var(--color-text-tertiary)',
+                  }}
+                />
+                <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                  {speechBackendAvailable === null ? 'Checking...'
+                    : speechBackendAvailable ? 'Available'
+                    : 'Not configured'}
+                </span>
+              </div>
+            </SettingRow>
+            {!speechBackendAvailable && speechBackendAvailable !== null && (
+              <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                Set up a speech backend to use voice input.
+              </div>
+            )}
+          </Section>
+
+          {/* Screen control */}
+          <Section title="Screen control" device>
+            <ScreenControlSection />
           </Section>
 
           {/* Hand control */}
-          <Section title="Hand control">
+          <Section title="Hand control" device>
             <SettingRow
               label="Control the interface with your hands"
               description="Uses the webcam to follow your index finger. Pinch to click, pinch and move to drag. Camera frames stay on this Mac."
@@ -1377,7 +2262,7 @@ export function SettingsPage() {
           </Section>
 
           {/* Face recognition */}
-          <Section title="Face recognition">
+          <Section title="Face recognition" device>
             <SettingRow
               label="Show the face mesh overlay"
               description="Uses the webcam to detect a face and check who it is. Camera frames stay on this Mac."
@@ -1545,7 +2430,7 @@ export function SettingsPage() {
           </Section>
 
           {/* Browser */}
-          <Section title="Browser">
+          <Section title="Browser" device>
             <SettingRow
               label="Open web pages inside Jarvis"
               description="When on, Jarvis shows the page in the in-app Browser view. When off, it opens in a separate browser tab."
@@ -1578,7 +2463,7 @@ export function SettingsPage() {
           </Section>
 
           {/* Connection */}
-          <Section title="Connection">
+          <Section title="Connection" device>
             <SettingRow label="Server status" description={serverInfo ? `${serverInfo.engine} / ${serverInfo.model}` : 'Not connected'}>
               <div className="flex items-center gap-2">
                 <span
@@ -1667,7 +2552,7 @@ export function SettingsPage() {
             <SettingRow label="" description={srcMsg}>
               <button onClick={saveSource}
                 className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
-                style={{ background: 'var(--color-accent, var(--color-bg-tertiary))', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}>
+                style={{ background: 'var(--color-accent, var(--color-bg-tertiary))', color: 'var(--color-on-accent)', border: '1px solid var(--color-border)' }}>
                 Save inference source
               </button>
             </SettingRow>
@@ -1908,271 +2793,8 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          {/* Speech */}
-          <Section title="Speech">
-            <SettingRow label="Speech-to-Text" description="Enable microphone input for voice dictation">
-              <button
-                onClick={() => { updateSettings({ speechEnabled: !settings.speechEnabled }); showSaved(); }}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.speechEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.speechEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
-            </SettingRow>
-            <SettingRow label="Auto-send after silence" description="Stop recording and send automatically when you stop speaking">
-              <button
-                onClick={() => { updateSettings({ voiceAutoSend: !settings.voiceAutoSend }); showSaved(); }}
-                disabled={!settings.speechEnabled}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.voiceAutoSend && settings.speechEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                  opacity: settings.speechEnabled ? 1 : 0.4,
-                  cursor: settings.speechEnabled ? 'pointer' : 'default',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.voiceAutoSend && settings.speechEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
-            </SettingRow>
-            <SettingRow label="Text-to-Speech" description="Show a read-aloud button on assistant replies">
-              <button
-                onClick={() => { updateSettings({ voiceOutputEnabled: !settings.voiceOutputEnabled }); showSaved(); }}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.voiceOutputEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.voiceOutputEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
-            </SettingRow>
-            <SettingRow label="Speak replies to spoken questions" description="Read a reply aloud only when you asked by voice. Typed questions stay silent.">
-              <button
-                onClick={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
-                disabled={!settings.voiceOutputEnabled}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.voiceAutoplay && settings.voiceOutputEnabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                  opacity: settings.voiceOutputEnabled ? 1 : 0.4,
-                  cursor: settings.voiceOutputEnabled ? 'pointer' : 'default',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.voiceAutoplay && settings.voiceOutputEnabled ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
-            </SettingRow>
-            <SettingRow label="Voice" description="Backend and voice used for spoken replies">
-              <div className="flex items-center gap-2">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{
-                    background: ttsBackend?.available ? 'var(--color-success)' : 'var(--color-text-tertiary)',
-                  }}
-                />
-                <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                  {ttsBackend === null ? 'Checking...'
-                    : ttsBackend.available ? `${ttsBackend.backend}${ttsBackend.voice_id ? ` / ${ttsBackend.voice_id}` : ''}`
-                    : 'Not configured'}
-                </span>
-              </div>
-            </SettingRow>
-            {VOICE_ENGINE_LABELS.map(({ id, label }) => {
-              const info = voiceEngines.find((e) => e.id === id);
-              const enabled = settings.voiceEnginesEnabled?.[id] ?? true;
-              const available = info?.available === true;
-              return (
-                <SettingRow
-                  key={`engine-${id}`}
-                  label={label}
-                  description={voiceEngines.length === 0
-                    ? 'Checking availability...'
-                    : available ? 'Available on this server' : 'Not available right now; the default voice is used'}
-                  descriptionColor={voiceEngines.length === 0 || available ? undefined : '#f59e0b'}
-                >
-                  <button
-                    disabled={!available}
-                    onClick={() => {
-                      if (!available) return;
-                      updateSettings({ voiceEnginesEnabled: { ...settings.voiceEnginesEnabled, [id]: !enabled } });
-                      showSaved();
-                    }}
-                    className="relative w-11 h-6 rounded-full transition-colors"
-                    style={{
-                      background: enabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                      opacity: available ? 1 : 0.4,
-                      cursor: available ? 'pointer' : 'not-allowed',
-                    }}
-                    aria-pressed={enabled}
-                  >
-                    <span
-                      className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                      style={{
-                        transform: enabled ? 'translateX(20px)' : 'translateX(0)',
-                        boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                      }}
-                    />
-                  </button>
-                </SettingRow>
-              );
-            })}
-            <SettingRow
-              label="Reply in the language of the question"
-              description="Detects Dutch, English or Spanish and instructs the model to answer in that same language"
-            >
-              <button
-                onClick={() => { updateSettings({ replyInInputLanguage: !settings.replyInInputLanguage }); showSaved(); }}
-                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
-                style={{
-                  background: settings.replyInInputLanguage ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                }}
-              >
-                <span
-                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
-                  style={{
-                    transform: settings.replyInInputLanguage ? 'translateX(20px)' : 'translateX(0)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-                  }}
-                />
-              </button>
-            </SettingRow>
-            {LANGUAGES.map(({ code, label, native }) => (
-              <SettingRow
-                key={code}
-                label={`${label} voice`}
-                description={previewError?.code === code
-                  ? previewError.message
-                  : `Voice used when a reply in ${native} is read aloud`}
-                descriptionColor={previewError?.code === code ? 'var(--color-error)' : undefined}
-              >
-                <select
-                  value={settings.voiceEngines?.[code] ?? ''}
-                  onChange={(e) => {
-                    // A voice id from one engine does not exist in another, so reset it.
-                    updateSettings({
-                      voiceEngines: { ...settings.voiceEngines, [code]: e.target.value },
-                      voiceIds: { ...settings.voiceIds, [code]: '' },
-                    });
-                    showSaved();
-                  }}
-                  className="w-36 px-2 py-1.5 mr-2 rounded-lg text-xs outline-none cursor-pointer"
-                  style={{
-                    background: 'var(--color-bg-secondary)',
-                    border: '1px solid var(--color-border)',
-                    color: 'var(--color-text)',
-                  }}
-                  aria-label={`Engine for ${label}`}
-                >
-                  <option value="">Default engine</option>
-                  {VOICE_ENGINE_LABELS.map(({ id, label: engineLabel }) => {
-                    const info = voiceEngines.find((e) => e.id === id);
-                    const enabled = settings.voiceEnginesEnabled?.[id] ?? true;
-                    const usable = enabled && info?.available === true;
-                    return (
-                      <option key={id} value={id} disabled={!usable}>
-                        {engineLabel}{usable ? '' : ' (unavailable)'}
-                      </option>
-                    );
-                  })}
-                </select>
-                <select
-                  value={settings.voiceIds?.[code] ?? ''}
-                  onChange={(e) => {
-                    updateSettings({ voiceIds: { ...settings.voiceIds, [code]: e.target.value } });
-                    showSaved();
-                  }}
-                  className="w-44 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
-                  style={{
-                    background: 'var(--color-bg-secondary)',
-                    border: '1px solid var(--color-border)',
-                    color: 'var(--color-text)',
-                  }}
-                >
-                  <option value="">
-                    Default{ttsBackend?.voice_id ? ` (${ttsBackend.voice_id})` : ''}
-                  </option>
-                  {(() => {
-                    const engineId = settings.voiceEngines?.[code];
-                    const engineInfo = engineId
-                      ? voiceEngines.find((e) => e.id === engineId)
-                      : undefined;
-                    const list = engineId
-                      ? engineInfo?.voices ?? []
-                      : ttsBackend?.voices?.length ? ttsBackend.voices : DEFAULT_TTS_VOICES;
-                    // Cartesia and others publish a name per voice; show it
-                    // instead of the raw id.
-                    const names = engineInfo?.voice_names;
-                    return list.map((id) => (
-                      <option key={id} value={id}>{names?.[id] ?? ttsVoiceLabel(id)}</option>
-                    ));
-                  })()}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => void playVoicePreview(settings.voiceIds?.[code] || undefined, code, settings.voiceEngines?.[code] || undefined)}
-                  disabled={previewingVoice !== null || !ttsBackend?.available}
-                  title="Preview this voice"
-                  className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
-                  style={{
-                    background: 'var(--color-bg-secondary)',
-                    border: '1px solid var(--color-border)',
-                    color: 'var(--color-text)',
-                    opacity: (previewingVoice !== null || !ttsBackend?.available) ? 0.5 : 1,
-                  }}
-                >
-                  <Play size={12} />
-                  {previewingVoice === (settings.voiceIds?.[code] || 'default') ? '...' : 'Play'}
-                </button>
-              </SettingRow>
-            ))}
-            <SettingRow label="Backend status" description="Requires Whisper, Deepgram, or another speech backend">
-              <div className="flex items-center gap-2">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{
-                    background: speechBackendAvailable === true ? 'var(--color-success)'
-                      : speechBackendAvailable === false ? 'var(--color-text-tertiary)'
-                      : 'var(--color-text-tertiary)',
-                  }}
-                />
-                <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                  {speechBackendAvailable === null ? 'Checking...'
-                    : speechBackendAvailable ? 'Available'
-                    : 'Not configured'}
-                </span>
-              </div>
-            </SettingRow>
-            {!speechBackendAvailable && speechBackendAvailable !== null && (
-              <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                Set up a speech backend to use voice input.
-              </div>
-            )}
-          </Section>
-
           {/* Audio devices */}
-          <Section title="Audio devices">
+          <Section title="Audio devices" device>
             <SettingRow label="Microphone" description="Used for voice input and the wake word">
               <select
                 value={inputDevice}
@@ -2228,7 +2850,7 @@ export function SettingsPage() {
           </Section>
 
           {/* Data */}
-          <Section title="Data">
+          <Section title="Data" device>
             <SettingRow label="Conversations" description={`${conversations.length} stored locally`}>
               <div className="flex gap-2">
                 <button
@@ -2269,7 +2891,7 @@ export function SettingsPage() {
           </Section>
 
           {/* Updates */}
-          <Section title="Updates">
+          <Section title="Updates" device>
             <SettingRow label="Auto-update" description="Check for new desktop builds automatically every 30 minutes">
               <button
                 onClick={() => handleAutoUpdateToggle(!autoUpdateEnabled)}

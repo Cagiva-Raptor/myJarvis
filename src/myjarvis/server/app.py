@@ -29,6 +29,7 @@ from myjarvis.server.mailbox_router import router as mailbox_router
 from myjarvis.server.browser_router import router as browser_router
 from myjarvis.server.research_router import router as research_router
 from myjarvis.server.routes import router
+from myjarvis.engine._base import EngineConnectionError
 from myjarvis.server.upload_router import router as upload_router
 from myjarvis.server.users_router import router as users_router
 from myjarvis.server.vision_routes import router as vision_router
@@ -301,6 +302,15 @@ def create_app(
         ]
     # Defense in depth: a literal "*" with credentials is unsafe. Refuse it.
     _origins = [o for o in _origins if o != "*"]
+    # Surface engine connection errors (e.g. provider rate limits) as a
+    # readable HTTP 502 instead of a generic 500, so callers like the
+    # routine runner can report the real cause.
+    @app.exception_handler(EngineConnectionError)
+    async def _engine_connection_error_handler(request, exc):  # noqa: ARG001
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
     # Store dependencies in app state
     app.state.engine = engine
     app.state.model = model
@@ -581,6 +591,11 @@ def create_app(
             start_background_scanner()
         except Exception:
             logger.debug("Mail intel startup hook failed", exc_info=True)
+
+    # Mark each request as local (from this Mac) or remote for screen control.
+    from myjarvis.server.local_request import LocalClientMiddleware
+
+    app.add_middleware(LocalClientMiddleware)
 
     # Add security headers middleware
     try:

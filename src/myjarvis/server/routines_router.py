@@ -71,8 +71,18 @@ def ask_local_server(prompt: str, port: int, model: str, timeout: int = _RUN_TIM
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 - loopback
-        payload = json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 - loopback
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body) if body else {}
+            detail = str(parsed.get("detail") or parsed.get("error") or body)
+        except Exception:  # noqa: BLE001
+            detail = str(exc)
+        raise RuntimeError(detail or str(exc)) from exc
     choices = payload.get("choices") or []
     if not choices:
         return ""

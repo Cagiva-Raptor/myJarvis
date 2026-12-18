@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Languages, X } from 'lucide-react';
 import { translateText } from '../../lib/api';
 import { LANGUAGES, type LanguageCode } from '../../lib/language';
+import { useAppStore } from '../../lib/store';
 
 interface TranslationState {
   language: LanguageCode;
@@ -24,6 +25,7 @@ interface Props {
  * the message.
  */
 export function TranslateMessageButton({ content }: Props) {
+  const selectedModel = useAppStore((s) => s.selectedModel);
   const [menuOpen, setMenuOpen] = useState(false);
   const [translation, setTranslation] = useState<TranslationState | null>(null);
   const wrapperRef = useRef<HTMLSpanElement>(null);
@@ -56,7 +58,7 @@ export function TranslateMessageButton({ content }: Props) {
     const request = (requestRef.current += 1);
     setTranslation({ language, text: null, error: null });
     try {
-      const result = await translateText(content, language);
+      const result = await translateText(content, language, selectedModel || undefined);
       if (request !== requestRef.current) return;
       setTranslation({ language, text: result.text, error: null });
     } catch (err) {

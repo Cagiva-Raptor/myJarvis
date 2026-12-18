@@ -2,6 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- URL scheme so a browser can hand off the undocked HUD to this app. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.myjarvis.hud</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>myjarvis</string>
+      </array>
+    </dict>
+  </array>
+  <!-- Microphone access for voice input (Settings → Speech). macOS asks for
+       permission on first use and needs this text. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>myJarvis uses the microphone to turn your voice into text. Audio is processed on this Mac.</string>
   <!-- Hand control (Settings → Hand control) follows your hand with the
        webcam. macOS asks for permission on first use and needs this text. -->
   <key>NSCameraUsageDescription</key>

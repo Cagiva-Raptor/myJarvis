@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SpeechState } from '../../hooks/useSpeech';
 import { useAppStore } from '../../lib/store';
-import type { LanguageCode } from '../../lib/language';
+import { conversationLanguage, type LanguageCode } from '../../lib/language';
 
 interface MicButtonProps {
   state: SpeechState;
@@ -27,6 +27,21 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
   const [menuOpen, setMenuOpen] = useState(false);
   const speechLanguage = useAppStore((s) => s.settings.speechLanguage ?? 'auto');
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const activeId = useAppStore((s) => s.activeId);
+  const conversations = useAppStore((s) => s.conversations);
+  const setConversationLanguage = useAppStore((s) => s.setConversationLanguage);
+  const setLastReplyLanguage = useAppStore((s) => s.setLastReplyLanguage);
+  const activeConversation = activeId ? conversations.find((c) => c.id === activeId) : undefined;
+  // The locked language of this chat is what the mic listens in and speaks.
+  const chatLanguage = conversationLanguage(activeConversation?.language, activeConversation?.messages);
+  const defaultChatLanguage = useAppStore((s) => s.settings.defaultChatLanguage ?? 'auto');
+  const activeLanguage: Choice =
+    chatLanguage ??
+    (defaultChatLanguage !== 'auto'
+      ? defaultChatLanguage
+      : speechLanguage === 'auto'
+        ? 'auto'
+        : speechLanguage);
 
   const timerRef = useRef<number | undefined>(undefined);
   const longPressedRef = useRef(false);
@@ -34,7 +49,7 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
 
   const isInactive = disabled || state === 'transcribing';
   const activeLabel =
-    LANGUAGE_CHOICES.find((choice) => choice.code === speechLanguage)?.label ?? 'Auto (volgt audio)';
+    LANGUAGE_CHOICES.find((choice) => choice.code === activeLanguage)?.label ?? 'Auto (volgt audio)';
 
   const tooltipText =
     reason === 'not-enabled'
@@ -99,7 +114,13 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
   };
 
   const chooseLanguage = (code: Choice) => {
-    updateSettings({ speechLanguage: code });
+    if (activeId) {
+      const next = code === 'auto' ? null : code;
+      setConversationLanguage(activeId, next);
+      setLastReplyLanguage(next);
+    } else {
+      updateSettings({ speechLanguage: code });
+    }
     setMenuOpen(false);
   };
 
@@ -159,21 +180,45 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
         )}
       </button>
 
-      {/* Small dot: which language the mic is listening in. */}
-      <span
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          bottom: 1,
-          right: 1,
-          width: 10,
-          height: 10,
-          borderRadius: '50%',
-          background: speechLanguage === 'auto' ? 'var(--color-text-tertiary)' : 'var(--color-accent)',
-          border: '2px solid var(--color-input-bg)',
-          pointerEvents: 'none',
-        }}
-      />
+      {/* Badge: the locked chat language (NL / EN / ES) or a dot for auto. */}
+      {activeLanguage === 'auto' ? (
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            bottom: 1,
+            right: 1,
+            width: 10,
+            height: 10,
+            borderRadius: '50%',
+            background: 'var(--color-text-tertiary)',
+            border: '2px solid var(--color-input-bg)',
+            pointerEvents: 'none',
+          }}
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            bottom: -3,
+            right: -4,
+            padding: '0 3px',
+            borderRadius: 4,
+            background: 'var(--color-accent)',
+            color: 'var(--color-on-accent)',
+            fontFamily: 'var(--font-hud)',
+            fontSize: 8,
+            fontWeight: 700,
+            letterSpacing: '0.04em',
+            lineHeight: '12px',
+            border: '1px solid var(--color-input-bg)',
+            pointerEvents: 'none',
+          }}
+        >
+          {activeLanguage.toUpperCase()}
+        </span>
+      )}
 
       {showTooltip && !menuOpen && (isInactive || state === 'idle') && (
         <div
@@ -204,10 +249,10 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
             className="px-2 py-1 uppercase tracking-wider"
             style={{ color: 'var(--color-text-tertiary)', fontFamily: 'var(--font-hud)', fontSize: 9 }}
           >
-            Taal van inspreken
+            Taal van deze chat
           </div>
           {LANGUAGE_CHOICES.map((choice) => {
-            const active = choice.code === speechLanguage;
+            const active = choice.code === activeLanguage;
             return (
               <button
                 key={choice.code}

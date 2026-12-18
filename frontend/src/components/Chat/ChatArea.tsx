@@ -9,6 +9,14 @@ import { startReplySpeech, type ReplySpeech } from '../../lib/tts-stream';
 import { stripThinkTags } from '../../lib/message-text';
 import { Sparkles, Database, MessageSquare, X } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
+import { conversationLanguage, type LanguageCode } from '../../lib/language';
+
+/** Language of the current reply: the last request's, else the chat's own. */
+function activeLanguage(app: ReturnType<typeof useAppStore.getState>): LanguageCode | null {
+  if (app.lastReplyLanguage) return app.lastReplyLanguage;
+  const conv = app.conversations.find((c) => c.id === app.activeId);
+  return conv ? conversationLanguage(conv.language, conv.messages) : null;
+}
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -178,7 +186,7 @@ export function ChatArea() {
 
       const text = stripThinkTags(currentLast.content);
       if (!text) return;
-      const language = app.lastReplyLanguage;
+      const language = activeLanguage(app);
       const voiceId = language ? app.settings.voiceIds?.[language] : undefined;
       currentTts.markAutoSpoken(completedMessageId);
       void currentTts.speak(completedMessageId, text, {
@@ -219,7 +227,7 @@ export function ChatArea() {
       }
       const last = app.messages[app.messages.length - 1];
       if (!last || last.role !== 'assistant') return;
-      const language = app.lastReplyLanguage;
+      const language = activeLanguage(app);
       replySpeech.current = startReplySpeech({
         messageId: last.id,
         voiceId: language ? app.settings.voiceIds?.[language] : undefined,

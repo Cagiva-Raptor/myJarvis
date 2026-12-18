@@ -15,7 +15,7 @@ Create the user and installation directory:
 ```bash
 sudo useradd --system --create-home --home-dir /opt/myjarvis myjarvis
 sudo -u myjarvis python3 -m venv /opt/myjarvis/.venv
-sudo -u myjarvis git clone https://github.com/my-jarvis/myJarvis.git /opt/myjarvis/myJarvis
+sudo -u myjarvis git clone https://github.com/Cagiva-Raptor/myJarvis.git /opt/myjarvis/myJarvis
 cd /opt/myjarvis/myJarvis && sudo -u myjarvis uv sync --extra server
 ```
 

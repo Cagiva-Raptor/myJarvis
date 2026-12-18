@@ -127,11 +127,27 @@ class LibraTTSBackend(TTSBackend):
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
                 log = open(log_path, "ab")
+                # The server runs with Python env vars for its own venv (for
+                # example from launchd). The sidecar has its own Python, so
+                # these must not leak into it or it fails to start.
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k
+                    not in {
+                        "PYTHONHOME",
+                        "PYTHONPATH",
+                        "PYTHONEXECUTABLE",
+                        "VIRTUAL_ENV",
+                        "__PYVENV_LAUNCHER__",
+                    }
+                }
                 subprocess.Popen(
                     [str(python), str(script), str(port)],
                     cwd=str(script.parent),
                     stdout=log,
                     stderr=subprocess.STDOUT,
+                    env=env,
                     start_new_session=True,
                 )
             except Exception:

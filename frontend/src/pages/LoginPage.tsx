@@ -252,7 +252,13 @@ export function LoginPage() {
         }}
       >
         <div className="mb-5">
-          <div className="text-xs tracking-[0.25em]" style={{ color: 'var(--color-accent)' }}>
+          <img
+            src="/orb-logo.svg"
+            alt="myJarvis"
+            className="w-14 h-14 mx-auto mb-3"
+            draggable={false}
+          />
+          <div className="text-xs tracking-[0.25em] text-center" style={{ color: 'var(--color-accent)' }}>
             MYJARVIS
           </div>
           <h1 className="text-xl font-semibold mt-1">Sign in</h1>

@@ -37,6 +37,8 @@ _TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
     "channel_send": {"destructiveHint": True, "readOnlyHint": False},
     "channel_list": {"readOnlyHint": True, "destructiveHint": False},
     "channel_status": {"readOnlyHint": True, "destructiveHint": False},
+    "desktop_control": {"readOnlyHint": False, "destructiveHint": True},
+    "screen_agent": {"readOnlyHint": False, "destructiveHint": True},
 }
 
 
@@ -217,6 +219,20 @@ class MCPServer:
             from myjarvis.tools.retrieval import RetrievalTool
 
             _tool_classes.append(RetrievalTool)
+        except ImportError:
+            pass
+
+        # Screen agent and desktop control tools
+        try:
+            from myjarvis.tools.desktop_control import DesktopControlTool
+
+            _tool_classes.append(DesktopControlTool)
+        except ImportError:
+            pass
+        try:
+            from myjarvis.tools.screen_agent import ScreenAgentTool
+
+            _tool_classes.append(ScreenAgentTool)
         except ImportError:
             pass
 

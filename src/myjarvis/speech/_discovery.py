@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 # Priority order: local first, then cloud
 DISCOVERY_ORDER = [
+    "parakeet",
     "faster-whisper",
     "whisper-cpp",
     "openai",
@@ -71,12 +72,25 @@ def get_speech_backend(config: "JarvisConfig") -> Optional["SpeechBackend"]:
 
     if backend_key != "auto":
         backend = _create_backend(backend_key, config)
-        if backend is None:
-            return None
         try:
-            return backend if backend.health() else None
+            if backend is not None and backend.health():
+                return backend
         except Exception:
-            return None
+            backend = None
+        # The chosen backend is not ready (e.g. Parakeet engine or model is
+        # missing): fall back to the next local backend, Whisper first.
+        for key in DISCOVERY_ORDER:
+            if key == backend_key:
+                continue
+            fallback = _create_backend(key, config)
+            if fallback is None:
+                continue
+            try:
+                if fallback.health():
+                    return fallback
+            except Exception:
+                continue
+        return None
 
     # Auto-discovery: try each in priority order
     for key in DISCOVERY_ORDER:

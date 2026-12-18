@@ -79,6 +79,7 @@ export function Layout() {
       case 'data-sources': go('/data-sources'); break;
       case 'agents': go('/agents'); break;
       case 'settings': go('/settings'); break;
+      case 'tools': go('/tools'); break;
       case 'logs': go('/logs'); break;
       case 'model':
         setHelpOpen(false);
@@ -119,6 +120,7 @@ export function Layout() {
         D: 'data-sources',
         a: 'agents',
         S: 'settings',
+        t: 'tools',
         l: 'logs',
         f: 'face-mesh',
       };

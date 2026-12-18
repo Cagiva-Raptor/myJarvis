@@ -151,7 +151,7 @@ class ShellExecTool(BaseTool):
             from myjarvis._rust_bridge import get_rust_module
 
             _rust = get_rust_module()
-            output = _rust.ShellExecTool().execute(command, working_dir)
+            output = _rust.ShellExecTool().execute(command, working_dir, timeout)
             return ToolResult(
                 tool_name="shell_exec",
                 content=output or "(no output)",

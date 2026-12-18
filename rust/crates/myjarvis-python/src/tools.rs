@@ -123,15 +123,30 @@ impl PyShellExecTool {
         Self
     }
 
-    #[pyo3(signature = (command, cwd=None))]
-    fn execute(&self, command: &str, cwd: Option<&str>) -> PyResult<String> {
-        let tool = myjarvis_tools::builtin::shell::ShellExecTool;
-        let mut params = serde_json::json!({"command": command});
-        if let Some(cwd) = cwd {
-            params["cwd"] = serde_json::Value::String(cwd.to_string());
-        }
-        let result = tool
-            .execute(&params)
+    #[pyo3(signature = (command, cwd=None, timeout=None))]
+    fn execute(
+        &self,
+        py: Python<'_>,
+        command: &str,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> PyResult<String> {
+        let command = command.to_string();
+        let cwd = cwd.map(|s| s.to_string());
+        // Release the GIL while the command runs, so the HTTP server and the
+        // UI keep working even if the command takes a while.
+        let result = py.detach(move || {
+            let tool = myjarvis_tools::builtin::shell::ShellExecTool;
+            let mut params = serde_json::json!({"command": command});
+            if let Some(cwd) = cwd {
+                params["cwd"] = serde_json::Value::String(cwd);
+            }
+            if let Some(timeout) = timeout {
+                params["timeout"] = serde_json::json!(timeout);
+            }
+            tool.execute(&params)
+        });
+        let result = result
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(result.content)
     }

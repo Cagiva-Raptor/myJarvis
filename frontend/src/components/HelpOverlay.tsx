@@ -9,6 +9,7 @@ export type ShortcutAction =
   | 'data-sources'
   | 'agents'
   | 'settings'
+  | 'tools'
   | 'logs'
   | 'model'
   | 'close'
@@ -27,6 +28,7 @@ const NAV: Row[] = [
   { keys: ['Shift', 'D'], label: 'Data sources', action: 'data-sources' },
   { keys: ['A'], label: 'Agents', action: 'agents' },
   { keys: ['Shift', 'S'], label: 'Settings', action: 'settings' },
+  { keys: ['T'], label: 'Tools', action: 'tools' },
   { keys: ['L'], label: 'Logs', action: 'logs' },
 ];
 
@@ -40,6 +42,16 @@ const VIEW: Row[] = [
   { keys: ['Alt', '−'], label: 'Smaller HUD orb', action: 'orb-smaller' },
   { keys: ['Alt', '+'], label: 'Bigger HUD orb', action: 'orb-bigger' },
   { keys: ['F'], label: 'Face mesh', action: 'face-mesh' },
+];
+
+// Short spoken commands handled directly by the screen agent (no model).
+const VOICE: Row[] = [
+  { keys: [], label: 'Scroll', note: 'scroll down / scroll omlaag' },
+  { keys: [], label: 'Click', note: 'klik / dubbelklik / rechtsklik' },
+  { keys: [], label: 'Open an app or link', note: 'open Safari' },
+  { keys: [], label: 'Type text', note: 'typ "appeltaart"' },
+  { keys: [], label: 'Keyboard shortcut', note: 'druk op cmd+t' },
+  { keys: [], label: 'Tabs, zoom, find', note: 'volgende tab / inzoomen / zoek' },
 ];
 
 function Key({ children }: { children: string }) {
@@ -184,6 +196,7 @@ export function HelpOverlay({
         <div className="px-4 py-4 max-h-[60vh] overflow-y-auto flex flex-col gap-4">
           <Group title="Navigate" rows={NAV} onRun={onRun} />
           <Group title="Chat and speech" rows={CHAT} onRun={onRun} />
+          <Group title="Voice commands" rows={VOICE} onRun={onRun} />
           <Group title="View" rows={view} onRun={onRun} />
         </div>
       </div>

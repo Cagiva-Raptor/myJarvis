@@ -54,6 +54,82 @@ export function replyInstruction(code: LanguageCode): string {
   }
 }
 
+/** Map a language code or name from Whisper (e.g. "nl", "en-US") to a known code. */
+export function normalizeLanguage(value: string | null | undefined): LanguageCode | null {
+  if (!value) return null;
+  const v = value.trim().toLowerCase();
+  if (!v) return null;
+  if (v === 'nl' || v.startsWith('nl-') || v === 'dutch' || v === 'nederlands') return 'nl';
+  if (v === 'en' || v.startsWith('en-') || v === 'english' || v === 'engels') return 'en';
+  if (v === 'es' || v.startsWith('es-') || v === 'spanish' || v === 'español' || v === 'spaans') return 'es';
+  return null;
+}
+
+/**
+ * Language a chat already uses: the stored value, or detected from the
+ * earlier user messages so older chats get it too.
+ */
+export function conversationLanguage(
+  stored: string | null | undefined,
+  messages: ReadonlyArray<{ role: string; content: string }> | null | undefined,
+): LanguageCode | null {
+  const known = normalizeLanguage(stored);
+  if (known) return known;
+  if (!messages) return null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.role !== 'user') continue;
+    const lang = detectLanguage(m.content);
+    if (lang) return lang;
+  }
+  return null;
+}
+
+const SWITCH_TARGET_NAMES: Record<string, LanguageCode> = {
+  dutch: 'nl', nederlands: 'nl', nederlandse: 'nl',
+  english: 'en', engels: 'en',
+  spanish: 'es', español: 'es', espanol: 'es', spaans: 'es',
+};
+
+/**
+ * Recognise a short spoken or typed command that switches the chat language,
+ * like "switch to Dutch" or "wissel naar Engels". Returns null for anything
+ * that is not such a command.
+ */
+export function parseLanguageSwitchCommand(text: string): LanguageCode | null {
+  const cleaned = text.trim().toLowerCase().replace(/[.!?,;:]+$/g, '');
+  if (!cleaned || cleaned.split(/\s+/).length > 6) return null;
+  const patterns = [
+    /^(?:switch|change|set|go)\s+(?:the\s+)?(?:language\s+)?to\s+(?:the\s+)?(.+)$/,
+    /^(?:speak|talk|reply|answer|respond|write)\s+(?:in\s+|to\s+)?(?:the\s+)?(.+)$/,
+    /^(?:use|language)\s+(?:the\s+)?(.+)$/,
+    /^(?:wissel|schakel|ga|verander|zet)\s+(?:de\s+taal\s+)?(?:naar|op)\s+(?:het\s+)?(.+)$/,
+    /^(?:spreek|praat|antwoord|reageer|schrijf)\s+(?:in\s+)?(?:het\s+)?(.+)$/,
+    /^(?:gebruik|taal)\s+(?:het\s+)?(.+)$/,
+    /^(?:cambia|habla|responde|escribe)\s+(?:el\s+idioma\s+)?(?:a\s+|en\s+)?(.+)$/,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(cleaned);
+    if (!match) continue;
+    const target = match[1].trim();
+    const code = SWITCH_TARGET_NAMES[target] ?? normalizeLanguage(target);
+    if (code) return code;
+  }
+  return null;
+}
+
+/** Short confirmation in the new chat language. */
+export function languageSwitchReply(code: LanguageCode): string {
+  switch (code) {
+    case 'nl':
+      return 'De taal van deze chat staat nu op Nederlands.';
+    case 'en':
+      return 'The language of this chat is now English.';
+    case 'es':
+      return 'El idioma de este chat es ahora español.';
+  }
+}
+
 export function languageLabel(code: LanguageCode | null | undefined): string {
   return LANGUAGES.find((l) => l.code === code)?.native ?? 'Auto';
 }

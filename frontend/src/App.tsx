@@ -1,13 +1,16 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { Routes, Route } from 'react-router';
+import { Routes, Route, useNavigate } from 'react-router';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
+import HudPage from './pages/HudPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { GetStartedPage } from './pages/GetStartedPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
 import { LogsPage } from './pages/LogsPage';
+import { ToolsPage } from './pages/ToolsPage';
+import { ServerInfoPage } from './pages/ServerInfoPage';
 import { MailPage } from './pages/MailPage';
 import { BrowserPage } from './pages/BrowserPage';
 import { CamerasPage } from './pages/CamerasPage';
@@ -24,6 +27,9 @@ import { refreshAuth, useAuth } from './lib/auth';
 
 export default function App() {
   const [setupDone, setSetupDone] = useState(!isTauri());
+
+
+
   const handleSetupReady = useCallback(() => {
     setSetupDone(true);
     // Only fire once per install — guard against setup screen re-appearing
@@ -44,11 +50,42 @@ export default function App() {
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const savings = useAppStore((s) => s.savings);
   const auth = useAuth();
+  const navigate = useNavigate();
 
   // Ask the server who is logged in before the first screen is drawn.
   useEffect(() => {
     void refreshAuth();
   }, []);
+
+  // Local voice commands such as "open camera view" ask the app to open a page.
+  useEffect(() => {
+    const onLocalNavigate = (e: Event) => {
+      const path = (e as CustomEvent<string>).detail;
+      if (!path || typeof path !== 'string') return;
+      e.preventDefault();
+      if (window.location.pathname.startsWith('/hud')) {
+        // The HUD window only shows the orb; open the page in the main window.
+        window.opener?.dispatchEvent(
+          new CustomEvent('myjarvis-navigate', { detail: path }),
+        );
+        return;
+      }
+      navigate(path);
+    };
+    window.addEventListener('myjarvis-navigate', onLocalNavigate);
+    return () => window.removeEventListener('myjarvis-navigate', onLocalNavigate);
+  }, [navigate]);
+
+  // Native HUD window: make it large enough for the sign-in screen, then
+  // shrink it back to the orb once the user is signed in.
+  useEffect(() => {
+    const post = (window as { __jarvisHudNativePost?: (value: string) => void })
+      .__jarvisHudNativePost;
+    if (typeof post !== 'function') return;
+    if (!window.location.pathname.endsWith('/hud')) return;
+    if (!auth.ready) return;
+    post(auth.enabled && !auth.user ? 'login' : 'hud');
+  }, [auth.ready, auth.enabled, auth.user]);
 
   // Apply theme class to <html>
   useEffect(() => {
@@ -75,6 +112,19 @@ export default function App() {
     const interval = setInterval(mergeServerConversations, 60000);
     return () => clearInterval(interval);
   }, [mergeServerConversations]);
+
+  // Keep shared settings (default chat language) in step with the server.
+  const syncServerPreferences = useAppStore((s) => s.syncServerPreferences);
+  useEffect(() => {
+    syncServerPreferences();
+    const interval = setInterval(syncServerPreferences, 60000);
+    const onFocus = () => syncServerPreferences();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [syncServerPreferences]);
 
   // Fetch models on mount
   useEffect(() => {
@@ -141,6 +191,42 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
+  // Tauri: when the undocked HUD asks to start voice, activate the main
+  // window's own mic so the answer lands in this window's chat.
+  useEffect(() => {
+    if (!isTauri()) return;
+    if (window.location.pathname === '/hud') return;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(({ listen }) => {
+      listen('jarvis-hud-activate', () => {
+        window.dispatchEvent(new CustomEvent('myjarvis-mic-toggle'));
+      }).then((fn) => {
+        unlisten = fn;
+      }).catch(() => {});
+    }).catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // Tauri: tray menu items such as Inbox, Cameras and Dashboard open a page.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(({ listen }) => {
+      listen<string>('navigate', (event) => {
+        if (typeof event.payload === 'string' && event.payload.startsWith('/')) {
+          navigate(event.payload);
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      }).catch(() => {});
+    }).catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [navigate]);
+
 
   if (!setupDone) {
     return <SetupScreen onReady={handleSetupReady} />;
@@ -167,10 +253,13 @@ export default function App() {
       <UpdateChecker />
       <TabBrainIcon />
       <Routes>
+        <Route path="hud" element={<HudPage />} />
         <Route element={<Layout />}>
           <Route index element={<ChatPage />} />
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="tools" element={<ToolsPage />} />
+          <Route path="server-info" element={<ServerInfoPage />} />
           <Route path="get-started" element={<GetStartedPage />} />
           <Route path="data-sources" element={<DataSourcesPage />} />
           <Route path="agents" element={<AgentsPage />} />

@@ -13,7 +13,15 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { HudFrame } from '../HudChrome';
-import { detectLanguage, replyInstruction } from '../../lib/language';
+import {
+  conversationLanguage,
+  detectLanguage,
+  languageSwitchReply,
+  normalizeLanguage,
+  parseLanguageSwitchCommand,
+  replyInstruction,
+  type LanguageCode,
+} from '../../lib/language';
 import { useSpeech } from '../../hooks/useSpeech';
 import { stopAllSpeech } from '../../lib/tts-stream';
 import { enqueueMessage, queueSize, readQueue, removeFromQueue } from '../../lib/offline-queue';
@@ -125,6 +133,8 @@ export function InputArea() {
   // Tracks whether the text being sent came from the microphone, so the reply
   // can be spoken automatically without a separate setting.
   const voiceInputRef = useRef(false);
+  // Language Whisper heard on the last voice input (may be null on auto).
+  const pendingVoiceLanguageRef = useRef<LanguageCode | null>(null);
 
   const activeId = useAppStore((s) => s.activeId);
   const selectedModel = useAppStore((s) => s.selectedModel);
@@ -134,6 +144,7 @@ export function InputArea() {
   const voiceAutoSend = useAppStore((s) => s.settings.voiceAutoSend);
   const replyInInputLanguage = useAppStore((s) => s.settings.replyInInputLanguage);
   const setLastReplyLanguage = useAppStore((s) => s.setLastReplyLanguage);
+  const setConversationLanguage = useAppStore((s) => s.setConversationLanguage);
   const setLastInputWasVoice = useAppStore((s) => s.setLastInputWasVoice);
   const maxTokens = useAppStore((s) => s.settings.maxTokens);
   const temperature = useAppStore((s) => s.settings.temperature);
@@ -155,14 +166,19 @@ export function InputArea() {
     available: speechAvailable,
     startRecording,
     stopRecording,
+    getLastLanguage,
   } = useSpeech({
     autoStopOnSilence: voiceAutoSend,
-    onTranscript: (text) => {
+    onTranscript: (text, language) => {
       voiceInputRef.current = true;
+      pendingVoiceLanguageRef.current = normalizeLanguage(language);
       setInput('');
       void sendMessageRef.current?.(text);
     },
   });
+
+  const speechStateRef = useRef(speechState);
+  speechStateRef.current = speechState;
 
   // Abort in-flight stream when the user switches models mid-generation.
   // This prevents errors from trying to continue a stream with a stale model.
@@ -198,7 +214,6 @@ export function InputArea() {
       toast.error(speechError, { duration: 8000 });
     }
   }, [speechError]);
-
   // Lip-reading: fill the prompt bar with text transcribed from silent video.
   useEffect(() => {
     const handler = (e: Event) => {
@@ -256,6 +271,28 @@ export function InputArea() {
     if (!content && imageList.length === 0) return;
     if (streamState.isStreaming) return;
 
+    // "switch to Dutch" / "wissel naar Engels": lock the chat language without
+    // sending the command to the model.
+    const switchedLanguage = parseLanguageSwitchCommand(content);
+    if (switchedLanguage) {
+      const convId = activeId ?? createConversation(selectedModel || undefined);
+      setInput('');
+      setAttachments([]);
+      setImageAttachments([]);
+      setConversationLanguage(convId, switchedLanguage);
+      setLastReplyLanguage(switchedLanguage);
+      addMessage(convId, { id: generateId(), role: 'user', content, timestamp: Date.now() });
+      const reply = languageSwitchReply(switchedLanguage);
+      addMessage(convId, {
+        id: generateId(),
+        role: 'assistant',
+        content: reply,
+        timestamp: Date.now(),
+      });
+      toast.success(reply);
+      return;
+    }
+
     // Browser-only settings (hand control, camera) cannot be changed by the
     // model, so short commands such as "zet hand tracking aan" run here.
     const localReply = runLocalCommand(content);
@@ -309,9 +346,25 @@ export function InputArea() {
     addMessage(convId, userMsg);
 
     // Language of this request: it forces the reply into the same language and
-    // selects the matching voice when the answer is spoken.
-    const detectedLanguage = detectLanguage(content);
+    // selects the matching voice when the answer is spoken. The chat language
+    // is locked: the first clear input sets it, and it stays until a switch
+    // command changes it. Only a chat without a lock falls back to detection.
+    const activeConversation = useAppStore.getState().conversations.find((c) => c.id === convId);
+    const chatLanguage = conversationLanguage(
+      activeConversation?.language,
+      activeConversation?.messages,
+    );
+    const speechLanguage = pendingVoiceLanguageRef.current;
+    pendingVoiceLanguageRef.current = null;
+    // A single misheard word (an STT error) must not lock the chat to the
+    // wrong language: only trust the transcriber's language when the text is
+    // long enough to be a real sentence, or when the chat already has one.
+    const fromSpeech = speechLanguage && content.trim().split(/\s+/).length >= 3 ? speechLanguage : null;
+    const detectedLanguage = chatLanguage ?? detectLanguage(content) ?? fromSpeech;
     setLastReplyLanguage(detectedLanguage);
+    if (!chatLanguage && detectedLanguage) {
+      setConversationLanguage(convId, detectedLanguage);
+    }
     setLastInputWasVoice(voiceInputRef.current);
     voiceInputRef.current = false;
 
@@ -724,6 +777,7 @@ export function InputArea() {
     maxTokens,
     replyInInputLanguage,
     setLastReplyLanguage,
+    setConversationLanguage,
     setLastInputWasVoice,
     attachments,
     navigate,
@@ -746,31 +800,39 @@ export function InputArea() {
 
   // A finished recording is sent straight away: the mic button *is* the send
   // button for voice input, so the transcript never sits in the textarea.
+  const micBusyRef = useRef(false);
   const handleMicClick = useCallback(async () => {
+    if (micBusyRef.current) return;
     if (!speechEnabled || !speechAvailable || streamState.isStreaming) return;
-    if (speechState === 'recording') {
+    micBusyRef.current = true;
+    try {
+      if (speechStateRef.current === 'recording') {
       try {
         const text = (await stopRecording()).trim();
         if (text) {
           voiceInputRef.current = true;
+          pendingVoiceLanguageRef.current = normalizeLanguage(getLastLanguage());
           setInput('');
           await sendMessage(text);
         }
       } catch {
         // Error is captured in useSpeech
       }
-    } else {
-      // Barge-in: talking over Jarvis stops the voice immediately.
-      stopAllSpeech();
-      await startRecording();
+      } else {
+        // Barge-in: talking over Jarvis stops the voice immediately.
+        stopAllSpeech();
+        await startRecording();
+      }
+    } finally {
+      micBusyRef.current = false;
     }
   }, [
     speechEnabled,
     speechAvailable,
     streamState.isStreaming,
-    speechState,
     startRecording,
     stopRecording,
+    getLastLanguage,
     sendMessage,
   ]);
 
@@ -808,6 +870,7 @@ export function InputArea() {
           const text = (await stopRecording()).trim();
           if (text) {
             voiceInputRef.current = true;
+            pendingVoiceLanguageRef.current = normalizeLanguage(getLastLanguage());
             setInput('');
             await sendMessage(text);
           }
@@ -829,6 +892,7 @@ export function InputArea() {
     streamState.isStreaming,
     startRecording,
     stopRecording,
+    getLastLanguage,
     sendMessage,
   ]);
 

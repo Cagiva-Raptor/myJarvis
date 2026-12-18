@@ -18,6 +18,7 @@ interface ServerConversationRecord {
   retention_is_default?: boolean;
   expires_at?: number | null;
   messages?: Conversation['messages'];
+  language?: string;
 }
 
 function fromServer(record: ServerConversationRecord): Conversation {
@@ -32,6 +33,7 @@ function fromServer(record: ServerConversationRecord): Conversation {
     deviceName: record.device_name || '',
     retentionDays: typeof record.retention_days === 'number' ? record.retention_days : 7,
     expiresAt: typeof record.expires_at === 'number' ? record.expires_at : null,
+    ...(record.language ? { language: record.language } : {}),
   };
 }
 
@@ -45,6 +47,7 @@ function toServer(conversation: Conversation) {
     created_at: conversation.createdAt,
     updated_at: conversation.updatedAt,
     messages: conversation.messages ?? [],
+    language: conversation.language || '',
   };
 }
 

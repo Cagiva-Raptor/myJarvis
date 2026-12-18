@@ -58,10 +58,13 @@ def create_security_middleware() -> Any:
             # violations and the UI falls back to system fonts.
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
                 "connect-src 'self' http: https: ws: wss:; "
                 "media-src 'self' blob:; "
                 "font-src 'self' data:; "
-                "img-src 'self' data: blob:"
+                "img-src 'self' data: blob:; "
+                "frame-src 'self' data: blob: about:; "
+                "child-src 'self' data: blob: about:"
             )
             return response
 
@@ -78,9 +81,12 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
     "Content-Security-Policy": (
         "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
         "connect-src 'self' http: https: ws: wss:; "
         "media-src 'self' blob:; "
         "font-src 'self' data:; "
-        "img-src 'self' data: blob:"
+        "img-src 'self' data: blob:; "
+        "frame-src 'self' data: blob: about:; "
+        "child-src 'self' data: blob: about:"
     ),
 }

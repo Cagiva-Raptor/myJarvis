@@ -30,6 +30,7 @@ class ConversationPayload(BaseModel):
     updated_at: int = 0
     retention_days: Optional[int] = None
     messages: List[Dict[str, Any]] = Field(default_factory=list)
+    language: str = ""
 
 
 class RetentionPayload(BaseModel):

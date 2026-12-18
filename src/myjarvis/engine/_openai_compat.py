@@ -316,7 +316,19 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
             )
             return []
         data = resp.json()
-        return [m["id"] for m in data.get("data", [])]
+        ids: List[str] = []
+        for m in data.get("data", []):
+            # Some endpoints (e.g. GitHub Copilot) advertise models that
+            # cannot be called on /chat/completions because they only support
+            # another API (such as /responses). Listing them makes the picker
+            # choose a model that fails on the first chat or voice request.
+            endpoints = m.get("supported_endpoints")
+            if endpoints and not any(
+                str(ep).endswith("/chat/completions") for ep in endpoints
+            ):
+                continue
+            ids.append(m["id"])
+        return ids
 
     def health(self) -> bool:
         try:

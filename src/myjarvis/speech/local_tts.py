@@ -176,6 +176,7 @@ class _Worker:
         self._lock = threading.Lock()
         self._info: Dict[str, object] = {}
         self._log = None
+        self._log_path: Optional[Path] = None
 
     @property
     def python(self) -> str:
@@ -196,7 +197,18 @@ class _Worker:
         # Model loading and generation progress go to a log next to the other
         # temp files, so a broken engine can be diagnosed without a terminal.
         log_path = Path(tempfile.gettempdir()) / f"myjarvis-tts-{self.name}.log"
-        self._log = open(log_path, "a", buffering=1)  # noqa: SIM115 - lives with the worker
+        self._log_path = log_path
+        self._log = open(log_path, "w", buffering=1)  # noqa: SIM115 - lives with the worker
+        # The worker runs in its own Supertonic venv, possibly on a different
+        # Python version. PYTHONHOME/PYTHONPATH from the server (set by the
+        # macOS launcher) would point it at the server's stdlib and make it
+        # exit before startup with "No module named 'encodings'".
+        worker_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("PYTHONHOME", "PYTHONPATH")
+        }
+        worker_env["PYTHONUNBUFFERED"] = "1"
         self._proc = subprocess.Popen(
             [self.python, str(self._script)],
             stdin=subprocess.PIPE,
@@ -204,7 +216,7 @@ class _Worker:
             stderr=self._log,
             text=True,
             bufsize=1,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            env=worker_env,
         )
         hello = self._read_line(timeout=STARTUP_TIMEOUT)
         if not hello.get("ready"):
@@ -222,13 +234,31 @@ class _Worker:
             raise _WorkerError(f"{self.name} worker timed out")
         line = proc.stdout.readline()
         if not line:
-            raise _WorkerError(f"{self.name} worker exited")
+            detail = self._exit_detail()
+            raise _WorkerError(f"{self.name} worker exited{detail}")
         try:
             return json.loads(line)
         except json.JSONDecodeError as exc:
             raise _WorkerError(
                 f"{self.name} worker sent invalid JSON: {line[:200]}"
             ) from exc
+
+    def _exit_detail(self) -> str:
+        """Return the last error line from the worker log, if there is one."""
+        if self._log_path is None or not self._log_path.exists():
+            return ""
+        try:
+            lines = [
+                ln.strip()
+                for ln in self._log_path.read_text(errors="replace").splitlines()
+                if ln.strip()
+            ]
+        except OSError:
+            return ""
+        for line in reversed(lines):
+            if "Error" in line or "error" in line:
+                return f": {line}"
+        return f": {lines[-1]}" if lines else ""
 
     def request(self, payload: Dict[str, object], timeout: float) -> Dict[str, object]:
         # Never queue behind a stuck worker: the caller gets a clean error and

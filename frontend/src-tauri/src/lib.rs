@@ -3,6 +3,7 @@ use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
+use tauri::Emitter;
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
@@ -336,6 +337,7 @@ fn find_project_root() -> Option<std::path::PathBuf> {
     // 3. Fallback: well-known direct paths
     let home = home_dir();
     let direct = [
+        format!("{home}/.myjarvis/src"),
         format!("{home}/myJarvis"),
         format!("{home}/projects/hazy/myJarvis"),
         format!("{home}/projects/myJarvis"),
@@ -1350,7 +1352,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 "clone",
                 "--depth",
                 "1",
-                "https://github.com/my-jarvis/myJarvis.git",
+                "https://github.com/Cagiva-Raptor/myJarvis.git",
                 &clone_target,
             ])
             .stdout(std::process::Stdio::null())
@@ -1368,7 +1370,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     let mut s = status.lock().await;
                     s.error = Some(format!(
                         "Failed to download myJarvis: {}. \
-                         Clone manually: git clone https://github.com/my-jarvis/myJarvis.git {}",
+                         Clone manually: git clone https://github.com/Cagiva-Raptor/myJarvis.git {}",
                         stderr.trim(),
                         clone_target,
                     ));
@@ -1378,7 +1380,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     let mut s = status.lock().await;
                     s.error = Some(format!(
                         "Failed to download myJarvis: {}. \
-                         Clone manually: git clone https://github.com/my-jarvis/myJarvis.git {}",
+                         Clone manually: git clone https://github.com/Cagiva-Raptor/myJarvis.git {}",
                         e, clone_target,
                     ));
                     return;
@@ -2116,16 +2118,29 @@ async fn transcribe_audio(
     api_url: String,
     audio_data: Vec<u8>,
     filename: String,
+    language: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let url = format!("{}/v1/speech/transcribe", api_url);
     let client = reqwest::Client::new();
 
+    let mime = if filename.ends_with(".mp4") || filename.ends_with(".m4a") {
+        "audio/mp4"
+    } else if filename.ends_with(".ogg") {
+        "audio/ogg"
+    } else if filename.ends_with(".wav") {
+        "audio/wav"
+    } else {
+        "audio/webm"
+    };
     let part = reqwest::multipart::Part::bytes(audio_data)
         .file_name(filename)
-        .mime_str("audio/webm")
+        .mime_str(mime)
         .map_err(|e| format!("Failed to create multipart: {}", e))?;
 
-    let form = reqwest::multipart::Form::new().part("file", part);
+    let mut form = reqwest::multipart::Form::new().part("file", part);
+    if let Some(lang) = language.filter(|l| !l.trim().is_empty()) {
+        form = form.text("language", lang);
+    }
 
     let resp = client
         .post(&url)
@@ -2727,6 +2742,111 @@ fn stage_pending_inference_config_at(
         };
     }
     Ok(())
+}
+
+fn navigate_main(app: &tauri::AppHandle, path: &str) {
+    restore_main_window(app);
+    let _ = app.emit_to("main", "navigate", path);
+}
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window position / size / maximized persistence
+// ---------------------------------------------------------------------------
+
+fn window_state_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(home_dir())
+        .join(".myjarvis")
+        .join("window_state.json")
+}
+
+fn read_window_state() -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(window_state_path()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_window_state(state: &serde_json::Value) {
+    let path = window_state_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string(state) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn save_window_state(window: &tauri::WebviewWindow) {
+    let maximized = window.is_maximized().unwrap_or(false);
+    if window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    if maximized {
+        // Keep the last normal (un-maximized) bounds; only remember that the
+        // window was maximized so it restores maximized on the next launch.
+        let mut state = read_window_state()
+            .unwrap_or_else(|| serde_json::json!({ "x": 0, "y": 0, "width": 0, "height": 0 }));
+        state["maximized"] = serde_json::json!(true);
+        write_window_state(&state);
+        return;
+    }
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+        write_window_state(&serde_json::json!({
+            "x": pos.x,
+            "y": pos.y,
+            "width": size.width,
+            "height": size.height,
+            "maximized": false
+        }));
+    }
+}
+
+fn window_bounds_on_monitor(
+    window: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> bool {
+    if let Ok(monitors) = window.available_monitors() {
+        if monitors.is_empty() {
+            return true;
+        }
+        for monitor in monitors {
+            let mp = monitor.position();
+            let ms = monitor.size();
+            let overlap_x = x < mp.x + ms.width as i32 && x + width as i32 > mp.x;
+            let overlap_y = y < mp.y + ms.height as i32 && y + height as i32 > mp.y;
+            if overlap_x && overlap_y {
+                return true;
+            }
+        }
+        return false;
+    }
+    true
+}
+
+fn restore_window_state(window: &tauri::WebviewWindow) {
+    let Some(state) = read_window_state() else {
+        return;
+    };
+    let x = state["x"].as_i64().unwrap_or(0) as i32;
+    let y = state["y"].as_i64().unwrap_or(0) as i32;
+    let width = state["width"].as_u64().unwrap_or(0) as u32;
+    let height = state["height"].as_u64().unwrap_or(0) as u32;
+    if width > 0 && height > 0 && window_bounds_on_monitor(window, x, y, width, height) {
+        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    if state["maximized"].as_bool().unwrap_or(false) {
+        let _ = window.maximize();
+    }
 }
 
 fn discard_pending_inference_setup() -> Result<(), String> {
@@ -3408,13 +3528,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_focus();
-            }
+            restore_main_window(app);
         }))
         .setup(move |app| {
             // System tray
             let show = MenuItemBuilder::with_id("show", "Show / Hide").build(app)?;
+            let hud = MenuItemBuilder::with_id("hud", "Show HUD").build(app)?;
+            let inbox = MenuItemBuilder::with_id("nav_inbox", "Inbox").build(app)?;
+            let cameras = MenuItemBuilder::with_id("nav_cameras", "Cameras").build(app)?;
+            let dashboard = MenuItemBuilder::with_id("nav_dashboard", "Dashboard").build(app)?;
             let health = MenuItemBuilder::with_id("health", "Health: starting...")
                 .enabled(false)
                 .build(app)?;
@@ -3422,6 +3544,11 @@ pub fn run() {
 
             let menu = MenuBuilder::new(app)
                 .item(&show)
+                .item(&hud)
+                .separator()
+                .item(&inbox)
+                .item(&cameras)
+                .item(&dashboard)
                 .separator()
                 .item(&health)
                 .separator()
@@ -3435,14 +3562,41 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => {
                         if let Some(window) = app.get_webview_window("main") {
-                            if window.is_visible().unwrap_or(false) {
+                            let minimized = window.is_minimized().unwrap_or(false);
+                            if !minimized && window.is_visible().unwrap_or(false) {
                                 let _ = window.hide();
                             } else {
+                                let _ = window.unminimize();
                                 let _ = window.show();
                                 let _ = window.set_focus();
                             }
                         }
                     }
+                    "hud" => {
+                        if let Some(window) = app.get_webview_window("jarvis-hud") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        } else {
+                            use tauri::WebviewUrl;
+                            use tauri::WebviewWindowBuilder;
+                            let _ = WebviewWindowBuilder::new(
+                                app,
+                                "jarvis-hud",
+                                WebviewUrl::App("/hud".into()),
+                            )
+                            .title("Jarvis HUD")
+                            .inner_size(120.0, 120.0)
+                            .transparent(true)
+                            .always_on_top(true)
+                            .decorations(false)
+                            .skip_taskbar(true)
+                            .resizable(true)
+                            .build();
+                        }
+                    }
+                    "nav_inbox" => navigate_main(app, "/mail"),
+                    "nav_cameras" => navigate_main(app, "/cameras"),
+                    "nav_dashboard" => navigate_main(app, "/dashboard"),
                     "quit" => {
                         app.exit(0);
                     }
@@ -3474,6 +3628,11 @@ pub fn run() {
                 }
             }
 
+            // Restore the main window's last position, size and maximized state.
+            if let Some(window) = app.get_webview_window("main") {
+                restore_window_state(&window);
+            }
+
             // Returning users keep automatic startup after they have persisted
             // a source. Fresh installs stay inert until the setup UI records
             // explicit consent and invokes `start_backend`.
@@ -3482,6 +3641,21 @@ pub fn run() {
             }
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::CloseRequested { .. } => {
+                    if let Some(webview) = window.app_handle().get_webview_window("main") {
+                        save_window_state(&webview);
+                    }
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_setup_status,
@@ -3517,12 +3691,48 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building myJarvis Desktop")
-        .run(move |_app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let b = backend.clone();
-                tauri::async_runtime::spawn(async move {
-                    b.lock().await.stop_all().await;
-                });
+        .run(move |app, event| {
+            match event {
+                tauri::RunEvent::Opened { urls } => {
+                    for url in urls {
+                        let s = url.to_string();
+                        if s.starts_with("myjarvis://hud") || s.starts_with("myjarvis:///hud") {
+                            if let Some(w) = app.get_webview_window("jarvis-hud") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            } else {
+                                use tauri::WebviewUrl;
+                                use tauri::WebviewWindowBuilder;
+                                let _ = WebviewWindowBuilder::new(
+                                    app,
+                                    "jarvis-hud",
+                                    WebviewUrl::App("/hud".into()),
+                                )
+                                .title("Jarvis HUD")
+                                .inner_size(120.0, 120.0)
+                                .transparent(true)
+                                .always_on_top(true)
+                                .decorations(false)
+                                .skip_taskbar(true)
+                                .resizable(true)
+                                .build();
+                            }
+                        }
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. } => {
+                    // Clicking the Dock icon must bring back a minimized main window,
+                    // even when the floating HUD window is still visible.
+                    restore_main_window(app);
+                }
+                tauri::RunEvent::ExitRequested { .. } => {
+                    let b = backend.clone();
+                    tauri::async_runtime::spawn(async move {
+                        b.lock().await.stop_all().await;
+                    });
+                }
+                _ => {}
             }
         });
 }

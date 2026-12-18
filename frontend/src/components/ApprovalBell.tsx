@@ -30,6 +30,7 @@ export function ApprovalBell() {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [processing, setProcessing] = useState<Record<string, boolean>>({});
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [scopeMenu, setScopeMenu] = useState<string | null>(null);
   const [scopeMenuRect, setScopeMenuRect] = useState<{ top: number; left: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -65,6 +66,11 @@ export function ApprovalBell() {
   }, [open]);
 
   const afterDecision = async (id: string) => {
+    setReasons(r => {
+      const next = { ...r };
+      delete next[id];
+      return next;
+    });
     try {
       const next = await fetchPendingApprovals();
       setApprovals(next);
@@ -78,12 +84,12 @@ export function ApprovalBell() {
     }
   };
 
-  const handleApprove = async (id: string, scope: string = 'once') => {
+  const handleApprove = async (id: string, scope: string = 'once', reason?: string) => {
     setProcessing(p => ({ ...p, [id]: true }));
     setScopeMenu(null);
     setScopeMenuRect(null);
     try {
-      const result = await approveAction(id, scope);
+      const result = await approveAction(id, scope, reason ?? reasons[id]);
       if (result?.remembered?.label) {
         setNotice(`Remembered: ${result.remembered.label}`);
         window.setTimeout(() => setNotice(null), 4000);
@@ -104,7 +110,7 @@ export function ApprovalBell() {
   const handleDeny = async (id: string) => {
     setProcessing(p => ({ ...p, [id]: true }));
     try {
-      await denyAction(id);
+      await denyAction(id, reasons[id]);
       await afterDecision(id);
     } catch (e: any) {
       const msg = e?.message || 'Deny failed';
@@ -143,7 +149,7 @@ export function ApprovalBell() {
           background: open
             ? 'var(--color-bg-tertiary)'
             : count > 0
-            ? 'color-mix(in srgb, var(--color-error) 8%, transparent)'
+            ? 'color-mix(in srgb, #c2410c 10%, transparent)'
             : 'transparent',
         }}
       >
@@ -151,7 +157,7 @@ export function ApprovalBell() {
         {count > 0 && (
           <span
             className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 flex items-center justify-center rounded-full text-[10px] font-bold px-1 leading-none"
-            style={{ background: 'var(--color-error)', color: '#fff' }}
+            style={{ background: '#c2410c', color: '#fff' }}
           >
             {count > 99 ? '99+' : count}
           </span>
@@ -182,8 +188,8 @@ export function ApprovalBell() {
               <span
                 className="text-[11px] font-medium px-2 py-0.5 rounded-full"
                 style={{
-                  background: 'color-mix(in srgb, var(--color-error) 12%, transparent)',
-                  color: 'var(--color-error)',
+                  background: 'color-mix(in srgb, #c2410c 14%, transparent)',
+                  color: '#ea580c',
                 }}
               >
                 {count} pending
@@ -290,6 +296,21 @@ export function ApprovalBell() {
                       </pre>
                     )}
 
+                    <input
+                      type="text"
+                      value={reasons[action.id] ?? ''}
+                      onChange={(e) => setReasons(r => ({ ...r, [action.id]: e.target.value }))}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      placeholder="Reason (optional): why approve or deny?"
+                      aria-label="Reason for this decision"
+                      className="w-full text-[11px] rounded-lg px-2.5 py-1.5 mb-2 outline-none"
+                      style={{
+                        background: 'var(--color-input-bg)',
+                        color: 'var(--color-text)',
+                        border: '1px solid var(--color-border)',
+                      }}
+                    />
+
                     <div className="relative flex gap-2">
                       <button
                         onClick={() => handleApprove(action.id)}
@@ -375,7 +396,7 @@ export function ApprovalBell() {
             .map(scope => (
               <button
                 key={`${scope.kind}:${scope.value ?? '*'}`}
-                onClick={() => handleApprove(scopeMenu, scope.kind)}
+                onClick={() => handleApprove(scopeMenu, scope.kind, reasons[scopeMenu])}
                 className="block w-full text-left px-3 py-2 text-[12px] cursor-pointer hover:opacity-80"
                 style={{ color: 'var(--color-text)' }}
               >

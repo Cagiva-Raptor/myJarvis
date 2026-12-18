@@ -64,6 +64,8 @@ class TranslateRequest(BaseModel):
     text: str
     # ISO-639-1 target language. Defaults to Dutch, the UI's primary language.
     target_language: str = "nl"
+    # Chat model selected in the UI. Falls back to the configured server model.
+    model: Optional[str] = None
 
 
 class MemoryStoreRequest(BaseModel):
@@ -1049,6 +1051,14 @@ async def transcribe_speech(request: Request):
     filename = getattr(audio_file, "filename", "audio.wav")
     ext = filename.rsplit(".", 1)[-1] if "." in filename else "wav"
 
+    # Reject empty / too-short payloads early so a double-click or a
+    # cancelled recording does not produce a 500 from ffmpeg.
+    if not audio_bytes or len(audio_bytes) < 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio payload is empty or too short to transcribe",
+        )
+
     try:
         result = await asyncio.to_thread(
             backend.transcribe,
@@ -1057,6 +1067,13 @@ async def transcribe_speech(request: Request):
             language=language or None,
         )
     except Exception as exc:
+        msg = str(exc).lower()
+        if "invalid data" in msg or "could not decode" in msg or "ebml" in msg or "error opening input" in msg:
+            logger.warning("Speech transcription rejected undecodable audio: %s", exc)
+            raise HTTPException(
+                status_code=400,
+                detail="Audio could not be decoded; please try again",
+            ) from exc
         logger.exception("Speech transcription failed")
         raise HTTPException(
             status_code=500,
@@ -1227,6 +1244,8 @@ def _engine_backend(key: str):
 async def tts_engines():
     """List the selectable voice engines and whether each one is available now."""
     def probe():
+        from myjarvis.speech._tts_discovery import default_voice_for
+
         out = []
         for key in _ENGINE_KEYS:
             backend = _engine_backend(key)
@@ -1246,6 +1265,7 @@ async def tts_engines():
                 {
                     "id": key,
                     "available": backend is not None,
+                    "default_voice": default_voice_for(key),
                     "voices": voices,
                     "voice_names": names,
                 }
@@ -1452,56 +1472,82 @@ async def translate_message(body: TranslateRequest, request: Request):
     if engine is None:
         raise HTTPException(status_code=501, detail="No inference engine configured")
 
+    from myjarvis.core.model_ladder import model_ladder
     from myjarvis.core.types import Message, Role
-    from myjarvis.server.cloud_router import is_cloud_model
+    from myjarvis.server.routes import _uses_direct_cloud_router
 
     messages = [
         Message(role=Role.SYSTEM, content=_translation_system_prompt(target_name)),
         Message(role=Role.USER, content=text),
     ]
-    model = _translation_model(request)
+    config = getattr(request.app.state, "config", None)
+    requested_model = (body.model or "").strip()
+    model = requested_model or _translation_model(request)
+    if not model:
+        raise HTTPException(
+            status_code=503,
+            detail="No model configured for translation",
+        )
+    candidates = model_ladder(config, model)
+    configured_model = _translation_model(request)
+    if configured_model and configured_model not in candidates:
+        candidates.append(configured_model)
     # Roughly one token per two characters, bounded on both ends.
     max_tokens = min(8192, max(1024, len(text) // 2))
 
-    try:
-        if model and is_cloud_model(model):
-            from myjarvis.server.cloud_router import stream_cloud
+    translated = ""
+    last_exc: Exception | None = None
+    for candidate in candidates:
+        try:
+            if _uses_direct_cloud_router(engine, candidate):
+                from myjarvis.server.cloud_router import stream_cloud
 
-            parts = [
-                chunk
-                async for chunk in stream_cloud(
-                    model,
+                parts = [
+                    chunk
+                    async for chunk in stream_cloud(
+                        candidate,
+                        messages,
+                        temperature=0.2,
+                        max_tokens=max_tokens,
+                    )
+                ]
+                candidate_text = "".join(parts)
+            else:
+                result = await asyncio.to_thread(
+                    engine.generate,
                     messages,
+                    model=candidate,
                     temperature=0.2,
                     max_tokens=max_tokens,
                 )
-            ]
-            translated = "".join(parts)
-        else:
-            if not model:
-                raise HTTPException(
-                    status_code=503,
-                    detail="No model configured for translation",
+                candidate_text = (
+                    result.get("content", "") if isinstance(result, dict) else ""
                 )
-            result = await asyncio.to_thread(
-                engine.generate,
-                messages,
-                model=model,
-                temperature=0.2,
-                max_tokens=max_tokens,
+            translated = candidate_text.strip()
+            if translated:
+                break
+            last_exc = RuntimeError("The model returned no translation")
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(
+                "Translation with model %s failed: %s", candidate, exc
             )
-            translated = result.get("content", "") if isinstance(result, dict) else ""
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Translation failed")
-        raise HTTPException(
-            status_code=500, detail=f"Translation failed: {exc}"
-        ) from exc
+            translated = ""
 
-    translated = translated.strip()
     if not translated:
-        raise HTTPException(status_code=502, detail="The model returned no translation")
+        logger.error("Translation failed for models %s", candidates, exc_info=last_exc)
+        if last_exc is not None and "429" in str(last_exc):
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Translation failed: all translation models are rate-limited. "
+                    "Try again later or pick another chat model."
+                ),
+            ) from last_exc
+        raise HTTPException(
+            status_code=500,
+            detail=f"Translation failed: {last_exc or 'no translation returned'}",
+        ) from last_exc
 
     return {"text": translated, "target_language": target}
 
@@ -1612,9 +1658,17 @@ def include_all_routes(app) -> None:
     from myjarvis.server.assurance_routes import (
         router as assurance_router,  # noqa: PLC0415
     )
+    from myjarvis.server.hud_native import (
+        router as hud_native_router,  # noqa: PLC0415
+    )
+    from myjarvis.server.screen_routes import (
+        router as screen_router,  # noqa: PLC0415
+    )
 
     app.include_router(approval_router)
     app.include_router(assurance_router)
+    app.include_router(hud_native_router)
+    app.include_router(screen_router)
     app.include_router(agents_router)
     app.include_router(memory_router)
     app.include_router(traces_router)
@@ -1626,6 +1680,11 @@ def include_all_routes(app) -> None:
     )
 
     app.include_router(conversations_router)
+    from myjarvis.server.preferences_router import (
+        router as preferences_router,  # noqa: PLC0415
+    )
+
+    app.include_router(preferences_router)
     app.include_router(budget_router)
     app.include_router(metrics_router)
     app.include_router(websocket_router)

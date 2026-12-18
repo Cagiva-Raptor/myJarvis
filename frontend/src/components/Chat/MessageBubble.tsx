@@ -81,7 +81,7 @@ function CodeBlockPre({ children, ...props }: any) {
   );
 }
 
-function CopyMessageButton({ content }: { content: string }) {
+export function CopyMessageButton({ content }: { content: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -246,13 +246,13 @@ export function MessageBubble({ message, isLive = false }: Props) {
         </>
       )}
 
-      {/* Footer: copy + read aloud + translate + x-ray */}
+      {/* Footer: copy + translate + read aloud + x-ray */}
       <div className="flex flex-wrap items-center gap-2 mt-1.5">
         <CopyMessageButton content={cleanContent} />
+        {!isLive && <TranslateMessageButton content={cleanContent} />}
         {!isLive && (
           <SpeakMessageButton messageId={message.id} content={cleanContent} />
         )}
-        {!isLive && <TranslateMessageButton content={cleanContent} />}
       </div>
       <XRayFooter
         usage={message.usage}

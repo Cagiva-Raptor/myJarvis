@@ -137,6 +137,8 @@ export interface Conversation {
   updatedAt: number;
   model: string;
   messages: ChatMessage[];
+  /** Preferred language of this chat (set from the first clear input). */
+  language?: string;
   /** Device that last wrote this conversation (cross-device history sync). */
   deviceId?: string;
   deviceName?: string;

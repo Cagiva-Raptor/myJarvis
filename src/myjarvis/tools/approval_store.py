@@ -57,6 +57,7 @@ class PendingAction:
     expires_at: str = ""
     notification_sent: bool = False
     decision_at: Optional[str] = None
+    decision_reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -71,6 +72,7 @@ class PendingAction:
             "expires_at": self.expires_at,
             "notification_sent": int(self.notification_sent),
             "decision_at": self.decision_at,
+            "decision_reason": self.decision_reason,
         }
 
     @classmethod
@@ -87,6 +89,7 @@ class PendingAction:
             expires_at,
             notification_sent,
             decision_at,
+            *rest,
         ) = row
         return cls(
             id=id_,
@@ -100,6 +103,7 @@ class PendingAction:
             expires_at=expires_at or "",
             notification_sent=bool(notification_sent),
             decision_at=decision_at,
+            decision_reason=(rest[0] or "") if rest else "",
         )
 
 
@@ -170,7 +174,8 @@ class ApprovalStore:
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 notification_sent INTEGER NOT NULL DEFAULT 0,
-                decision_at TEXT
+                decision_at TEXT,
+                decision_reason TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS permission_memory (
@@ -182,6 +187,16 @@ class ApprovalStore:
                 notes TEXT NOT NULL DEFAULT ''
             );
         """)
+        # Existing databases predate the decision_reason column.
+        columns = {
+            row[1]
+            for row in self._conn.execute("PRAGMA table_info(pending_actions)")
+        }
+        if "decision_reason" not in columns:
+            self._conn.execute(
+                "ALTER TABLE pending_actions ADD COLUMN "
+                "decision_reason TEXT NOT NULL DEFAULT ''"
+            )
 
     # -- Pending actions -------------------------------------------------------
 
@@ -211,8 +226,9 @@ class ApprovalStore:
             """
             INSERT OR REPLACE INTO pending_actions
                 (id, action_type, description, payload, permission_key,
-                 tier, status, created_at, expires_at, notification_sent, decision_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 tier, status, created_at, expires_at, notification_sent,
+                 decision_at, decision_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 action.id,
@@ -226,6 +242,7 @@ class ApprovalStore:
                 action.expires_at,
                 int(action.notification_sent),
                 action.decision_at,
+                action.decision_reason,
             ),
         )
         self._conn.commit()
@@ -234,8 +251,8 @@ class ApprovalStore:
     def get_action(self, action_id: str) -> Optional[PendingAction]:
         row = self._conn.execute(
             "SELECT id, action_type, description, payload, permission_key, "
-            "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE id = ?",
+            "tier, status, created_at, expires_at, notification_sent, decision_at, "
+            "decision_reason FROM pending_actions WHERE id = ?",
             (action_id,),
         ).fetchone()
         return PendingAction.from_row(row) if row else None
@@ -245,8 +262,8 @@ class ApprovalStore:
         now = datetime.now(timezone.utc).isoformat()
         rows = self._conn.execute(
             "SELECT id, action_type, description, payload, permission_key, "
-            "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE status = ? AND expires_at > ? "
+            "tier, status, created_at, expires_at, notification_sent, decision_at, "
+            "decision_reason FROM pending_actions WHERE status = ? AND expires_at > ? "
             "ORDER BY created_at",
             (STATUS_PENDING, now),
         ).fetchall()
@@ -256,8 +273,8 @@ class ApprovalStore:
         """Return approved-but-not-yet-executed actions."""
         rows = self._conn.execute(
             "SELECT id, action_type, description, payload, permission_key, "
-            "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE status = ? ORDER BY created_at",
+            "tier, status, created_at, expires_at, notification_sent, decision_at, "
+            "decision_reason FROM pending_actions WHERE status = ? ORDER BY created_at",
             (STATUS_APPROVED,),
         ).fetchall()
         return [PendingAction.from_row(r) for r in rows]
@@ -268,19 +285,22 @@ class ApprovalStore:
         status: str,
         *,
         notification_sent: Optional[bool] = None,
+        reason: Optional[str] = None,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
+        sets = ["status = ?", "decision_at = ?"]
+        values: list = [status, now]
         if notification_sent is not None:
-            self._conn.execute(
-                "UPDATE pending_actions SET status = ?, decision_at = ?, "
-                "notification_sent = ? WHERE id = ?",
-                (status, now, int(notification_sent), action_id),
-            )
-        else:
-            self._conn.execute(
-                "UPDATE pending_actions SET status = ?, decision_at = ? WHERE id = ?",
-                (status, now, action_id),
-            )
+            sets.append("notification_sent = ?")
+            values.append(int(notification_sent))
+        if reason is not None:
+            sets.append("decision_reason = ?")
+            values.append(reason.strip()[:1000])
+        values.append(action_id)
+        self._conn.execute(
+            f"UPDATE pending_actions SET {', '.join(sets)} WHERE id = ?",  # nosec B608
+            tuple(values),
+        )
         self._conn.commit()
 
     def expire_stale(self) -> int:

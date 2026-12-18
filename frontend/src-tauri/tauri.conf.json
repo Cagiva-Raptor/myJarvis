@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http: https: ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:"
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' http: https: ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' data: blob: about:; child-src 'self' data: blob: about:"
     }
   },
   "bundle": {
@@ -43,6 +43,7 @@
     "shortDescription": "On-device AI assistant with energy monitoring and trace debugging",
     "longDescription": "myJarvis Desktop wraps the myJarvis research framework in a native desktop application with real-time energy monitoring, trace debugging, learning curve visualization, and memory browsing.",
     "macOS": {
+      "infoPlist": "Info.plist",
       "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "10.15",
       "frameworks": [],

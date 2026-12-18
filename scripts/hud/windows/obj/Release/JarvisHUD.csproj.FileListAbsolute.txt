@@ -1,0 +1,14 @@
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.csproj.AssemblyReference.cache
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.GeneratedMSBuildEditorConfig.editorconfig
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.csproj.CoreCompileInputs.cache
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.sourcelink.json
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/runtimes/win-x64/native/WebView2Loader.dll
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/JarvisHUD.exe.config
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/JarvisHUD.exe
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/JarvisHUD.pdb
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/Microsoft.Web.WebView2.Core.dll
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/Microsoft.Web.WebView2.WinForms.dll
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/dist/Microsoft.Web.WebView2.Wpf.dll
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.csproj.Up2Date
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.exe
+/Users/jurgendictus/.myjarvis/src/scripts/hud/windows/obj/Release/JarvisHUD.pdb
