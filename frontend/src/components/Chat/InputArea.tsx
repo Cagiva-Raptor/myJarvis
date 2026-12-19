@@ -329,6 +329,7 @@ export function InputArea() {
         role: 'assistant',
         content: localReply,
         timestamp: Date.now(),
+        localCommand: true,
       });
       toast.success(localReply);
       return;
@@ -411,6 +412,10 @@ export function InputArea() {
     };
     const apiMessages: ApiMessage[] = [];
     for (const m of currentMessages) {
+      // Browser-local commands (e.g. "open dashboard") are not model
+      // actions. Skip them in the history sent to the model so it does
+      // not mistake them for unverified tool calls.
+      if (m.role === 'assistant' && m.localCommand) continue;
       const calls = m.role === 'assistant' ? m.toolCalls ?? [] : [];
       if (calls.length === 0) {
         apiMessages.push({ role: m.role, content: m.content, images: m.images });

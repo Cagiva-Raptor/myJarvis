@@ -124,6 +124,8 @@ export interface ChatMessage {
   researchTraces?: ResearchSearchTrace[];
   researchSources?: ResearchSource[];
   isResearch?: boolean;
+  /** Reply produced by a browser-local command; not a model action. */
+  localCommand?: boolean;
   usage?: TokenUsage;
   telemetry?: MessageTelemetry;
   audio?: { url: string };

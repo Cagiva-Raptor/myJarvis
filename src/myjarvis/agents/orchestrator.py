@@ -423,6 +423,7 @@ class OrchestratorAgent(ToolUsingAgent):
         total_prompt_tokens = 0
         total_completion_tokens = 0
         promise_content = ""
+        action_claim_retried = False
 
         for _turn in range(self._max_turns):
             turns += 1
@@ -454,6 +455,31 @@ class OrchestratorAgent(ToolUsingAgent):
             if not raw_tool_calls:
                 content = self._check_continuation(result, messages)
                 content = self._strip_think_tags(content)
+
+                # If the model claims an action but called no tool, retry once
+                # with an explicit correction. This prevents hallucinated
+                # "done" messages for Home Assistant and other actions.
+                if (
+                    not action_claim_retried
+                    and not all_tool_results
+                    and self._looks_like_action_claim(content, input)
+                ):
+                    action_claim_retried = True
+                    messages.append(
+                        Message(role=Role.ASSISTANT, content=content or promise_content)
+                    )
+                    messages.append(
+                        Message(
+                            role=Role.USER,
+                            content=(
+                                "Je beweerde een actie uit te voeren, maar je "
+                                "riep geen tool aan. Roep de juiste tool aan "
+                                "of corrigeer je antwoord als je het niet "
+                                "deed."
+                            ),
+                        )
+                    )
+                    continue
 
                 # Detect a "promise-only" answer: the model repeats its
                 # pre-tool promise (or gives a trivially short one) instead
@@ -666,6 +692,35 @@ class OrchestratorAgent(ToolUsingAgent):
                 "total_tokens": total_prompt_tokens + total_completion_tokens,
             },
         )
+
+    @staticmethod
+    def _looks_like_action_claim(content: str, user_input: str) -> bool:
+        """Heuristic: the answer claims an action was done, but no tool ran."""
+        text = (content or "").lower()
+        user = (user_input or "").lower()
+        if not text.strip():
+            return False
+        # User must be asking for an action.
+        action_intent = any(
+            w in user
+            for w in (
+                "open", "zet", "start", "stop", "maak", "verwijder", "update",
+                "turn on", "turn off", "enable", "disable", "create", "delete",
+                "call", "roep", "stuur", "send", "schakel", "activeer",
+            )
+        )
+        if not action_intent:
+            return False
+        claim_phrases = (
+            "geopend", "aangezet", "uitgezet", "gestart", "gestopt",
+            "gedaan", "uitgevoerd", "ingeschakeld", "uitgeschakeld",
+            "gemaakt", "verwijderd", "toegevoegd", "opgeslagen",
+            "bijgewerkt", "verstuurd", "aangeroepen",
+            "opened", "turned on", "turned off", "started", "stopped",
+            "done", "executed", "enabled", "disabled", "created", "deleted",
+            "added", "saved", "updated", "sent", "called",
+        )
+        return any(p in text for p in claim_phrases)
 
 
 __all__ = ["OrchestratorAgent"]
