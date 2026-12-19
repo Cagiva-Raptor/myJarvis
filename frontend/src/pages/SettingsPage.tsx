@@ -1005,6 +1005,16 @@ export function SettingsPage() {
     };
   }, []);
 
+  const handleRefreshAudioDevices = useCallback(async () => {
+    try {
+      const { inputs, outputs } = await listAudioDevices(true);
+      setAudioInputs(inputs);
+      setAudioOutputs(outputs);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   const handleTestAudio = useCallback(async () => {
     setTestingAudio(true);
     setAudioError(null);
@@ -2842,6 +2852,21 @@ export function SettingsPage() {
                 {testingAudio ? '...' : 'Test'}
               </button>
             </SettingRow>
+            <div className="mt-2 px-1">
+              <button
+                type="button"
+                onClick={() => void handleRefreshAudioDevices()}
+                className="px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
+                style={{
+                  background: 'var(--color-bg-secondary)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text)',
+                }}
+              >
+                <Mic size={12} />
+                Toon apparaatnamen
+              </button>
+            </div>
             {audioError && (
               <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
                 {audioError}

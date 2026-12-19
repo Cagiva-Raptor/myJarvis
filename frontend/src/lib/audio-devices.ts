@@ -39,12 +39,14 @@ async function unlockLabels(): Promise<void> {
   }
 }
 
-export async function listAudioDevices(): Promise<{
+export async function listAudioDevices(unlock = false): Promise<{
   inputs: AudioDevice[];
   outputs: AudioDevice[];
 }> {
   if (!navigator.mediaDevices?.enumerateDevices) return { inputs: [], outputs: [] };
-  await unlockLabels();
+  // Vraag alleen microfoontoegang als de gebruiker daar zelf om vraagt.
+  // Zo verschijnt er geen toestemmingsvenster bij het openen van Instellingen.
+  if (unlock) await unlockLabels();
   const devices = await navigator.mediaDevices.enumerateDevices();
   const inputs: AudioDevice[] = [];
   const outputs: AudioDevice[] = [];
