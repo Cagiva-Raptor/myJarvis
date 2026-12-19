@@ -456,6 +456,9 @@ export function InputArea() {
         'If a tool result shows success, you did perform that action: never deny it and never claim you did not send it. ' +
         'If a tool failed, quote the real error from the result; do not invent another reason such as a request or session limit. ' +
         'Never announce an action in text without calling the tool for it in the same reply. ' +
+        'Before you (re)try an action, first check the current state with an available read/status tool; ' +
+        'the user may have done it in the meantime (for example "Licht bureau uit"). ' +
+        'If it is already in the desired state, say that it is already done and do not act again. ' +
         'If you did not verify something, say plainly that you did not verify it.',
     });
     if (replyInInputLanguage && detectedLanguage) {

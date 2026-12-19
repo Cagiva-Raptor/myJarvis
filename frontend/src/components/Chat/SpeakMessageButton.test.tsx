@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../lib/store', () => ({
@@ -25,10 +26,14 @@ describe('read-aloud feedback', () => {
     });
 
     const failed = renderToStaticMarkup(
-      <SpeakMessageButton messageId="failed-message" content="Hello" />,
+      <MemoryRouter>
+        <SpeakMessageButton messageId="failed-message" content="Hello" />
+      </MemoryRouter>,
     );
     const other = renderToStaticMarkup(
-      <SpeakMessageButton messageId="other-message" content="Hello" />,
+      <MemoryRouter>
+        <SpeakMessageButton messageId="other-message" content="Hello" />
+      </MemoryRouter>,
     );
 
     expect(failed).toContain('role="alert"');

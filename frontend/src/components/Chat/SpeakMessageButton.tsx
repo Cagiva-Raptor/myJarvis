@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { Volume2, Square } from 'lucide-react';
 import { useTts } from '../../hooks/useTts';
 import { useAppStore } from '../../lib/store';
@@ -87,6 +88,7 @@ export function SpeakMessageButton({
   showLanguage = false,
   alwaysVisible = false,
 }: Props) {
+  const navigate = useNavigate();
   const settings = useAppStore((s) => s.settings);
   const voiceOutputEnabled = settings.voiceOutputEnabled;
   const voiceIds = settings.voiceIds;
@@ -161,13 +163,15 @@ export function SpeakMessageButton({
         {busy ? <Square size={14} /> : <Volume2 size={14} />}
       </button>
       {buttonSummary && (
-        <span
-          className="text-[11px] truncate"
-          style={{ color: 'var(--color-text-tertiary)', maxWidth: 220 }}
-          title={`Read aloud with ${buttonSummary}`}
+        <button
+          type="button"
+          onClick={() => navigate('/settings#speech')}
+          className="text-[11px] truncate cursor-pointer"
+          style={{ color: 'var(--color-text-tertiary)', maxWidth: 220, background: 'transparent', border: 'none', padding: 0 }}
+          title={`Speech settings — ${buttonSummary}`}
         >
           {buttonSummary}
-        </span>
+        </button>
       )}
       {messageError && (
         <span role="alert" className="text-xs" style={{ color: 'var(--color-error)' }}>

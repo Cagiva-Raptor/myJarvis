@@ -473,9 +473,15 @@ class OrchestratorAgent(ToolUsingAgent):
                             role=Role.USER,
                             content=(
                                 "Je beweerde een actie uit te voeren, maar je "
-                                "riep geen tool aan. Roep de juiste tool aan "
-                                "of corrigeer je antwoord als je het niet "
-                                "deed."
+                                "riep geen tool aan. Voordat je de actie nu "
+                                "uitvoert, controleer eerst de huidige status "
+                                "met een beschikbare lees-/status-tool: de "
+                                "gebruiker kan het ondertussen zelf al gedaan "
+                                "hebben (bijv. 'Licht bureau uit'). Als het al "
+                                "in de gewenste staat is, meld dat het al "
+                                "gedaan is en voer de actie niet opnieuw uit. "
+                                "Roep anders de juiste tool aan of corrigeer "
+                                "je antwoord."
                             ),
                         )
                     )
