@@ -13,13 +13,14 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from myjarvis.screen.commands import Command, MUTATING
+from myjarvis.screen.commands import MUTATING, Command
 
 
 class Mode(str, Enum):
     DRY_RUN = "dry_run"   # plan only, never act
     DRIVE = "drive"       # act with mouse and keyboard
     GUIDE = "guide"       # explain only, never act
+    BACKGROUND = "background"  # act in a target app without moving the mouse
 
 
 # Words that make an action risky: sending, deleting, paying, credentials.
@@ -52,6 +53,8 @@ class SafetyGate:
         self._mode = Mode(mode) if not isinstance(mode, Mode) else mode
         self._require_confirmation = require_confirmation
         self._stopped = False
+        self._escape_times: list[float] = []
+        self._escape_window = 1.5
 
     @property
     def mode(self) -> Mode:
@@ -76,6 +79,22 @@ class SafetyGate:
     def reset(self) -> None:
         with self._lock:
             self._stopped = False
+            self._escape_times.clear()
+
+    def register_escape(self, now: Optional[float] = None) -> bool:
+        """Record an Escape press. Returns True when two presses happened
+        within the window, which stops the agent."""
+        import time as _t
+
+        ts = now if now is not None else _t.time()
+        with self._lock:
+            self._escape_times = [t for t in self._escape_times if ts - t <= self._escape_window]
+            self._escape_times.append(ts)
+            if len(self._escape_times) >= 2:
+                self._stopped = True
+                self._escape_times.clear()
+                return True
+        return False
 
     def check(self, command: Command | str, *, confirmed: bool = False) -> Verdict:
         if isinstance(command, str):

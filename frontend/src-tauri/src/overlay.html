@@ -138,6 +138,7 @@ html,body,:root{
 </style>
 </head>
 <body>
+<canvas id="draw-layer" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999;"></canvas>
 <div id="container">
   <div id="messages"></div>
   <div id="input-bar">
@@ -413,6 +414,34 @@ async function send(){
 }
 
 window.addEventListener('focus',()=>input.focus());
+
+// --- On-screen drawing layer (boxes, arrows, labels, ink, highlighter) ---
+(function(){
+  const canvas=document.getElementById('draw-layer');
+  const ctx=canvas.getContext('2d');
+  let items=[]; // {type, ...}
+  function resize(){canvas.width=window.innerWidth*devicePixelRatio;canvas.height=window.innerHeight*devicePixelRatio;ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);redraw();}
+  window.addEventListener('resize',resize);resize();
+  function redraw(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    for(const it of items){
+      if(it.type==='box'){ctx.strokeStyle=it.color||'#3b82f6';ctx.lineWidth=2;ctx.strokeRect(it.x,it.y,it.w,it.h);if(it.label){ctx.fillStyle=it.color||'#3b82f6';ctx.font='12px -apple-system';ctx.fillText(it.label,it.x,it.y-4);}}
+      else if(it.type==='arrow'){ctx.strokeStyle=it.color||'#f59e0b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(it.x1,it.y1);ctx.lineTo(it.x2,it.y2);ctx.stroke();}
+      else if(it.type==='label'){ctx.fillStyle=it.color||'#fff';ctx.font=(it.size||13)+'px -apple-system';ctx.fillText(it.text,it.x,it.y);}
+      else if(it.type==='ink'){ctx.strokeStyle=it.color||'#ef4444';ctx.lineWidth=it.width||2;ctx.beginPath();ctx.moveTo(it.pts[0].x,it.pts[0].y);for(let i=1;i<it.pts.length;i++)ctx.lineTo(it.pts[i].x,it.pts[i].y);ctx.stroke();}
+      else if(it.type==='highlight'){ctx.fillStyle=it.color||'rgba(250,204,21,0.3)';ctx.fillRect(it.x,it.y,it.w,it.h);}
+    }
+  }
+  window.JarvisDraw={
+    box:(x,y,w,h,color,label)=>{items.push({type:'box',x,y,w,h,color,label});redraw();},
+    arrow:(x1,y1,x2,y2,color)=>{items.push({type:'arrow',x1,y1,x2,y2,color});redraw();},
+    label:(x,y,text,color,size)=>{items.push({type:'label',x,y,text,color,size});redraw();},
+    ink:(pts,color,width)=>{items.push({type:'ink',pts,color,width});redraw();},
+    highlight:(x,y,w,h,color)=>{items.push({type:'highlight',x,y,w,h,color});redraw();},
+    clear:()=>{items=[];redraw();},
+    removeLast:()=>{items.pop();redraw();},
+  };
+})();
 
 // --- Drag-to-move: click anywhere to drag, with threshold so
 //     clicks on inputs/buttons still work normally ---

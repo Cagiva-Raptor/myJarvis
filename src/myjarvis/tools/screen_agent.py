@@ -12,12 +12,12 @@ from typing import Any, Dict, List
 from myjarvis.core.registry import ToolRegistry
 from myjarvis.core.types import ToolResult
 from myjarvis.screen import app_notes
-from myjarvis.screen.agent import ScreenAgent
+from myjarvis.screen.agent import ScreenAgent, get_default_agent
 from myjarvis.screen.decisions import Question
 from myjarvis.server.local_request import LOCAL_ONLY_MESSAGE, is_local_client
 from myjarvis.tools._stubs import BaseTool, ToolSpec
 
-_AGENT = ScreenAgent()
+_AGENT = get_default_agent()
 
 
 @ToolRegistry.register("screen_agent")
@@ -34,8 +34,10 @@ class ScreenAgentTool(BaseTool):
                 "'click 100 200', 'scroll 500 400 0 360', 'type \"hi\"', "
                 "'press cmd+t', 'open \"Safari\"'), instant (run a short voice "
                 "command like 'scroll down' or 'open Safari'), mode "
-                "(dry_run|drive|guide), status, stop, reset, notes_get, "
-                "notes_set, decide (structured yes/no or choice questions)."
+                "(dry_run|drive|guide|background), status, stop, reset, notes_get, "
+                "notes_set, decide (structured yes/no or choice questions), "
+                "find (find a UI element by description), speak (spoken reply), "
+                "live_start, live_stop, live_status, live_tool (act/find/check/say/task)."
             ),
             parameters={
                 "type": "object",
@@ -45,6 +47,8 @@ class ScreenAgentTool(BaseTool):
                         "enum": [
                             "observe", "act", "instant", "mode", "status",
                             "stop", "reset", "notes_get", "notes_set", "decide",
+                            "find", "speak",
+                            "live_start", "live_stop", "live_status", "live_tool",
                         ],
                     },
                     "lines": {
@@ -53,6 +57,8 @@ class ScreenAgentTool(BaseTool):
                         "description": "Command lines for action=act.",
                     },
                     "text": {"type": "string", "description": "Voice command, app name or decision context."},
+                "tool": {"type": "string", "description": "Live tool name: act, find, check, say, task."},
+                "live_args": {"type": "object", "description": "Arguments for live_tool."},
                     "mode": {"type": "string", "enum": ["dry_run", "drive", "guide"]},
                     "confirmed": {"type": "boolean", "description": "User confirmed a risky action."},
                     "include_image": {"type": "boolean", "description": "Include screenshot base64 in observe."},
@@ -165,6 +171,52 @@ class ScreenAgentTool(BaseTool):
                     for a in answers
                 ]
                 return ToolResult(tool_name="screen_agent", content=str(payload), success=True, metadata={"answers": payload})
+
+            if action == "find":
+                data = _AGENT.find(str(params.get("text") or ""))
+                return ToolResult(
+                    tool_name="screen_agent",
+                    content=str(data),
+                    success=bool(data.get("ok")),
+                    metadata=data,
+                )
+
+            if action == "speak":
+                data = _AGENT.speak(str(params.get("text") or ""))
+                return ToolResult(
+                    tool_name="screen_agent",
+                    content=str(data),
+                    success=bool(data.get("ok")),
+                    metadata=data,
+                )
+
+            if action == "live_start":
+                from myjarvis.screen.live import get_live_session
+
+                data = get_live_session().start()
+                return ToolResult(tool_name="screen_agent", content=str(data), success=bool(data.get("ok")), metadata=data)
+
+            if action == "live_stop":
+                from myjarvis.screen.live import get_live_session
+
+                data = get_live_session().stop()
+                return ToolResult(tool_name="screen_agent", content=str(data), success=True, metadata=data)
+
+            if action == "live_status":
+                from myjarvis.screen.live import get_live_session
+
+                data = get_live_session().status()
+                return ToolResult(tool_name="screen_agent", content=str(data), success=True, metadata=data)
+
+            if action == "live_tool":
+                from myjarvis.screen.live import get_live_session
+
+                tool_name = str(params.get("tool") or "")
+                args = params.get("live_args") or {}
+                if not isinstance(args, dict):
+                    args = {}
+                data = get_live_session().call_tool(tool_name, args)
+                return ToolResult(tool_name="screen_agent", content=str(data), success=bool(data.get("ok", True)), metadata=data)
 
             return ToolResult(tool_name="screen_agent", content=f"Unknown action: {action}", success=False)
         except Exception as exc:  # noqa: BLE001

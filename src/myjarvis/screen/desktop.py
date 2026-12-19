@@ -16,7 +16,7 @@ import time
 from typing import Optional
 
 from myjarvis.screen.commands import Command
-from myjarvis.screen.keys import KEY_CODES, MODIFIERS, flags_for, parse_combo
+from myjarvis.screen.keys import KEY_CODES, MODIFIERS, flags_for
 
 
 def is_macos() -> bool:
@@ -170,6 +170,17 @@ def press(keys: list[str] | tuple[str, ...]) -> None:
         _CG.CGEventPost(_TAP, ev)
 
 
+def activate_app(app: str) -> None:
+    """Bring ``app`` to the foreground without moving the mouse."""
+    _require_mac()
+    app = app.strip()
+    if not app:
+        return
+    # Use AppleScript activate, which does not touch the pointer.
+    script = f'tell application "{app}" to activate'
+    subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
+
+
 def open_target(target: str) -> None:
     """Open an app by name or a URL/folder path."""
     target = target.strip()
@@ -188,6 +199,85 @@ def open_target(target: str) -> None:
         fallback = subprocess.run(["open", target], capture_output=True, text=True, timeout=15)
         if fallback.returncode != 0:
             raise RuntimeError((result.stderr or fallback.stderr or "open failed").strip())
+
+
+def is_password_field_focused() -> bool:
+    """Best-effort: is the focused UI element a secure (password) field?"""
+    _require_mac()
+    script = (
+        'tell application "System Events"\n'
+        '  try\n'
+        '    set fe to focused UI element of (first application process whose frontmost is true)\n'
+        '    return (role of fe is "AXSecureTextField")\n'
+        '  on error\n'
+        '    return false\n'
+        '  end try\n'
+        'end tell'
+    )
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip().lower() == "true"
+    except Exception:
+        return False
+
+
+def find_by_description(description: str) -> Optional[tuple[int, int, int, int]]:
+    """Best-effort: find a UI element whose title/name contains ``description``.
+
+    Returns (x, y, w, h) in screen points, or None. Uses the macOS
+    accessibility tree via AppleScript.
+    """
+    _require_mac()
+    desc = description.strip().replace('"', '\\"')
+    if not desc:
+        return None
+    script = (
+        'tell application "System Events"\n'
+        '  set frontProc to first application process whose frontmost is true\n'
+        '  tell frontProc\n'
+        '    try\n'
+        '      set elems to entire contents of front window\n'
+        '    on error\n'
+        '      set elems to {}\n'
+        '    end try\n'
+        '    repeat with el in elems\n'
+        '      try\n'
+        '        set elName to (name of el as text)\n'
+        '      on error\n'
+        '        set elName to ""\n'
+        '      end try\n'
+        '      if elName contains "' + desc + '" then\n'
+        '        try\n'
+        '          set p to position of el\n'
+        '          set s to size of el\n'
+        '          return (item 1 of p as text) & "|" & (item 2 of p as text) & "|" & (item 1 of s as text) & "|" & (item 2 of s as text)\n'
+        '        on error\n'
+        '          -- skip elements whose geometry cannot be read\n'
+        '        end try\n'
+        '      end if\n'
+        '    end repeat\n'
+        '  end tell\n'
+        'end tell\n'
+        'return ""'
+    )
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10)
+        out = r.stdout.strip()
+        if not out:
+            return None
+        import re as _re
+        nums = _re.findall(r"-?\d+", out)
+        if len(nums) < 4:
+            return None
+        parts = [int(n) for n in nums[:4]]
+        if len(parts) != 4:
+            return None
+        x, y, w, h = parts
+        if w <= 0 or h <= 0:
+            return None
+        return x, y, w, h
+    except Exception:
+        return None
 
 
 def front_app() -> str:
@@ -293,5 +383,5 @@ def execute_command(command: Command) -> str:
 __all__ = [
     "is_macos", "pointer_position", "move", "click", "double", "drag", "scroll",
     "type_text", "press", "open_target", "front_app", "front_window_bounds",
-    "screenshot_bytes", "execute_command",
+    "screenshot_bytes", "execute_command", "activate_app", "is_password_field_focused", "find_by_description",
 ]

@@ -298,34 +298,59 @@ function readInsets(): Insets {
   return { left, right };
 }
 
-function useInsets(): Insets {
+function useInsets(): [Insets, (next: Insets) => void] {
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const contextExpanded = useAppStore((s) => s.contextFieldExpanded);
   const contextWidth = useAppStore((s) => s.contextFieldWidth);
-  const [insets, setInsets] = useState<Insets>(NO_INSETS);
+  const [insets, setInsetsState] = useState<Insets>(NO_INSETS);
+  const setInsets = (next: Insets) => setInsetsState(next);
 
   useEffect(() => {
-    const update = () => setInsets(readInsets());
+    let cancelled = false;
+    const update = () => {
+      if (!cancelled) setInsetsState(readInsets());
+    };
     update();
     // The menu slides in 200 ms, and the panel can start after this effect.
     const fast = window.setTimeout(update, 60);
     const slow = window.setTimeout(update, 260);
-    const nodes = [
-      document.querySelector<HTMLElement>(SIDEBAR_SELECTOR),
-      document.querySelector<HTMLElement>(CONTEXT_SELECTOR),
-    ].filter((node): node is HTMLElement => node !== null);
-    const observer = new ResizeObserver(update);
-    nodes.forEach((node) => observer.observe(node));
+    const resizeObserver = new ResizeObserver(update);
+    const attachResizeObservers = () => {
+      const nodes = [
+        document.querySelector<HTMLElement>(SIDEBAR_SELECTOR),
+        document.querySelector<HTMLElement>(CONTEXT_SELECTOR),
+      ].filter((node): node is HTMLElement => node !== null);
+      nodes.forEach((node) => resizeObserver.observe(node));
+    };
+    attachResizeObservers();
+    // The Context Field open/collapsed state is local to that component, so
+    // its DOM node can change without the store values below changing. Watch
+    // the whole document for those swaps and re-measure, otherwise the orb
+    // stays clamped to the old (wider) panel edge.
+    const mutationObserver = new MutationObserver(() => {
+      update();
+      attachResizeObservers();
+    });
+    mutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-hud-inset'],
+    });
+    const interval = window.setInterval(update, 400);
     window.addEventListener('resize', update);
     return () => {
+      cancelled = true;
       window.clearTimeout(fast);
       window.clearTimeout(slow);
-      observer.disconnect();
+      window.clearInterval(interval);
+      resizeObserver.disconnect();
+      mutationObserver.disconnect();
       window.removeEventListener('resize', update);
     };
   }, [sidebarOpen, contextExpanded, contextWidth]);
 
-  return insets;
+  return [insets, setInsets];
 }
 
 export function GlobalJarvisRing() {
@@ -796,7 +821,7 @@ export function GlobalJarvisRing() {
   }));
   // Room taken by the left menu and the Context Field. The orb stays inside
   // the strip that is left, and moves with it when either panel opens.
-  const insets = useInsets();
+  const [insets, setInsets] = useInsets();
 
   const isEmptyChat =
     (location.pathname === '/' || location.pathname === '') &&
@@ -1186,6 +1211,9 @@ export function GlobalJarvisRing() {
     downRef.current = { x: e.clientX, y: e.clientY };
     setDragging(true);
     setParked(null);
+    const freshInsets = readInsets();
+    insetsRef.current = freshInsets;
+    setInsets(freshInsets);
     dragOffset.current = { x: e.clientX - pos.x, y: e.clientY - pos.y };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -1197,11 +1225,17 @@ export function GlobalJarvisRing() {
     }
     const vp = viewportRef.current;
     const s = sizeRef.current;
+    // Re-read the panels while dragging: the Context Field may have opened or
+    // closed since the last render, and a stale inset would clamp the orb to
+    // the old (wider) edge.
+    const freshInsets = readInsets();
+    insetsRef.current = freshInsets;
+    setInsets(freshInsets);
     const next = clampPos(
       { x: e.clientX - dragOffset.current.x, y: e.clientY - dragOffset.current.y },
       s,
       vp,
-      insetsRef.current,
+      freshInsets,
     );
     setOffsets(offsetOf(next, s, anchorRef.current, vp, insetsRef.current));
   };
@@ -1253,6 +1287,7 @@ export function GlobalJarvisRing() {
 
   const [serverMemory, setServerMemory] = useState<{
     pct: number;
+    cpuPct: number | null;
     usedBytes: number | null;
     totalBytes: number | null;
   } | null>(null);
@@ -1269,6 +1304,7 @@ export function GlobalJarvisRing() {
         if (info.available && typeof info.mem_pct === 'number' && Number.isFinite(info.mem_pct)) {
           setServerMemory({
             pct: info.mem_pct,
+            cpuPct: typeof info.cpu_pct === 'number' && Number.isFinite(info.cpu_pct) ? info.cpu_pct : null,
             usedBytes: typeof info.used_bytes === 'number' ? info.used_bytes : null,
             totalBytes: typeof info.total_bytes === 'number' ? info.total_bytes : null,
           });
@@ -1280,7 +1316,7 @@ export function GlobalJarvisRing() {
       }
     };
     void load();
-    const interval = window.setInterval(() => void load(), 30000);
+    const interval = window.setInterval(() => void load(), 5000);
     const onVisible = () => {
       if (!document.hidden) void load();
     };
@@ -1345,6 +1381,7 @@ export function GlobalJarvisRing() {
           showStatus={false}
           recording={speechState === 'recording'}
           memoryPct={serverMemory?.pct ?? null}
+          cpuPct={serverMemory?.cpuPct ?? null}
           memoryUsedBytes={serverMemory?.usedBytes ?? null}
           memoryTotalBytes={serverMemory?.totalBytes ?? null}
         />

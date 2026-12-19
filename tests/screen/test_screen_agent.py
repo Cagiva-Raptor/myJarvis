@@ -351,3 +351,77 @@ def test_tool_and_route_registration():
     assert "/v1/screen/observe" in paths
     assert "/v1/screen/act" in paths
     assert "/v1/screen/stream" in paths
+    assert "/v1/screen/live/start" in paths
+    assert "/v1/screen/audio/{token}" in paths
+
+
+# ---------------------------------------------------------------------------
+# Live session
+# ---------------------------------------------------------------------------
+
+def test_live_session_tools_and_routes(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from myjarvis.screen.live import LiveSession, LiveState
+    from myjarvis.server import screen_routes
+
+    class FakeAgent:
+        def __init__(self):
+            self.spoken = []
+
+        def speak(self, text, **kwargs):
+            self.spoken.append(text)
+            return {"ok": True, "spoken": True, "via": "callback"}
+
+    agent = FakeAgent()
+    session = LiveSession(agent=agent)
+    assert session.state is LiveState.IDLE
+    assert session.start()["state"] == "running"
+    assert session.status()["tool_calls"] == 0
+    assert session.call_tool("say", {"text": "hello"})["ok"] is True
+    assert agent.spoken == ["hello"]
+    assert session.call_tool("unknown")["ok"] is False
+    assert session.status()["tool_calls"] == 1
+    assert session.stop()["state"] == "stopped"
+
+    app = FastAPI()
+    app.include_router(screen_routes.router)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    assert client.post("/v1/screen/live/start", json={}).json()["state"] == "running"
+    monkeypatch.setattr(
+        screen_routes._AGENT,
+        "speak",
+        lambda text, **kwargs: {"ok": True, "spoken": True, "via": "tts"},
+    )
+    assert client.post(
+        "/v1/screen/live/tool", json={"tool": "say", "args": {"text": "hi"}}
+    ).json()["ok"] is True
+    assert client.post("/v1/screen/live/stop").json()["state"] == "stopped"
+
+
+def test_speak_returns_playable_audio_url():
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from myjarvis.server.screen_routes import router
+
+    class FakeTts:
+        def synthesize(self, text, **kwargs):
+            return SimpleNamespace(audio=b"RIFF-test-wav", format="wav")
+
+    agent = ScreenAgent(gate=SafetyGate(Mode.DRY_RUN))
+    agent.tts = FakeTts()
+    data = agent.speak("hello")
+    assert data["ok"] is True
+    assert data["audio_bytes"] == len(b"RIFF-test-wav")
+    assert data["audio_url"].startswith("/v1/screen/audio/")
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    audio = client.get(data["audio_url"])
+    assert audio.status_code == 200
+    assert audio.content == b"RIFF-test-wav"

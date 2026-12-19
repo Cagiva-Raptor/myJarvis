@@ -7,18 +7,20 @@ import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from myjarvis.screen import app_notes, telemetry
-from myjarvis.screen.agent import ScreenAgent
-from myjarvis.screen.instant import match as match_instant
+from myjarvis.screen.agent import ScreenAgent, get_audio, get_default_agent
 from myjarvis.screen.capture import ScreenCapture
 from myjarvis.screen.decisions import Question
+from myjarvis.screen.instant import match as match_instant
+from myjarvis.screen.live import get_live_session
+from myjarvis.screen.onboarding import get_onboarding, reset_onboarding
 from myjarvis.server.local_request import LOCAL_ONLY_MESSAGE, is_local_request
 
 router = APIRouter(prefix="/v1/screen", tags=["screen"])
-_AGENT = ScreenAgent()
+_AGENT = get_default_agent()
 
 
 class ModeRequest(BaseModel):
@@ -40,6 +42,27 @@ class InstantRequest(BaseModel):
 
 class NoteRequest(BaseModel):
     note: str = ""
+
+
+class BackgroundTargetRequest(BaseModel):
+    app: Optional[str] = None
+
+
+class FindRequest(BaseModel):
+    description: str = ""
+
+
+class SpeakRequest(BaseModel):
+    text: str = ""
+
+
+class LiveStartRequest(BaseModel):
+    pass
+
+
+class LiveToolRequest(BaseModel):
+    tool: str
+    args: Dict[str, Any] = Field(default_factory=dict)
 
 
 class DecideRequest(BaseModel):
@@ -70,6 +93,17 @@ async def screen_reset() -> Dict[str, Any]:
     return _AGENT.reset()
 
 
+@router.post("/input")
+async def screen_input() -> Dict[str, Any]:
+    _AGENT.note_user_input()
+    return {"ok": True, "paused": _AGENT.is_input_paused()}
+
+
+@router.post("/escape")
+async def screen_escape() -> Dict[str, Any]:
+    return _AGENT.escape()
+
+
 @router.get("/observe")
 async def screen_observe(
     request: Request, include_image: bool = Query(False)
@@ -92,11 +126,13 @@ async def screen_stream(
     interval: float = Query(0.5, ge=0.1, le=10.0),
     include_image: bool = Query(False),
     private: bool = Query(False),
+    excluded: Optional[str] = Query(None, description="Comma-separated app names to exclude from capture."),
 ) -> StreamingResponse:
     """Server-sent events with changed screen frames only."""
     if not is_local_request(request):
         raise HTTPException(status_code=403, detail=LOCAL_ONLY_MESSAGE)
-    capture = ScreenCapture(private=private)
+    excluded_set = {a.strip() for a in (excluded or "").split(",") if a.strip()}
+    capture = ScreenCapture(private=private, excluded_apps=excluded_set)
 
     async def events():
         while not await request.is_disconnected():
@@ -118,6 +154,79 @@ async def screen_stream(
     )
 
 
+@router.post("/find")
+async def screen_find(req: FindRequest, request: Request) -> Dict[str, Any]:
+    if not is_local_request(request):
+        raise HTTPException(status_code=403, detail=LOCAL_ONLY_MESSAGE)
+    return _AGENT.find(req.description)
+
+
+@router.post("/speak")
+async def screen_speak(req: SpeakRequest, request: Request) -> Dict[str, Any]:
+    if not is_local_request(request):
+        raise HTTPException(status_code=403, detail=LOCAL_ONLY_MESSAGE)
+    return _AGENT.speak(req.text)
+
+
+@router.get("/audio/{token}")
+async def screen_audio(token: str) -> Response:
+    entry = get_audio(token)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Audio expired")
+    audio, mime = entry
+    return Response(content=audio, media_type=mime, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/live/status")
+async def live_status() -> Dict[str, Any]:
+    return get_live_session().status()
+
+
+@router.post("/live/start")
+async def live_start(req: LiveStartRequest) -> Dict[str, Any]:
+    return get_live_session().start()
+
+
+@router.post("/live/stop")
+async def live_stop() -> Dict[str, Any]:
+    return get_live_session().stop()
+
+
+@router.post("/live/tool")
+async def live_tool(req: LiveToolRequest) -> Dict[str, Any]:
+    return get_live_session().call_tool(req.tool, req.args)
+
+
+@router.get("/onboarding")
+async def onboarding_status() -> Dict[str, Any]:
+    return get_onboarding().to_dict()
+
+
+@router.post("/onboarding/step/{step}")
+async def onboarding_complete_step(step: str) -> Dict[str, Any]:
+    ob = get_onboarding()
+    ob.mark_complete(step)
+    return ob.to_dict()
+
+
+@router.post("/onboarding/dryrun")
+async def onboarding_dryrun() -> Dict[str, Any]:
+    ob = get_onboarding()
+    ob.dry_run_done = True
+    ob.mark_complete("dry_run")
+    return {"ok": True, **ob.to_dict()}
+
+
+@router.post("/onboarding/reset")
+async def onboarding_reset() -> Dict[str, Any]:
+    return reset_onboarding().to_dict()
+
+
+@router.post("/background-target")
+async def screen_background_target(req: BackgroundTargetRequest) -> Dict[str, Any]:
+    return _AGENT.set_background_target(req.app)
+
+
 @router.post("/instant")
 async def screen_instant(req: InstantRequest, request: Request) -> Dict[str, Any]:
     if not is_local_request(request):
@@ -137,7 +246,9 @@ async def screen_instant(req: InstantRequest, request: Request) -> Dict[str, Any
             "text": req.text,
             "error": LOCAL_ONLY_MESSAGE,
         }
-    return _AGENT.run_instant(req.text, confirmed=req.confirmed, mode=req.mode, app=req.app)
+    return _AGENT.run_instant(
+        req.text, confirmed=req.confirmed, mode=req.mode, app=req.app
+    )
 
 
 @router.get("/notes/{app}")

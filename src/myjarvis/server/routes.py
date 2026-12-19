@@ -825,15 +825,17 @@ async def _handle_agent_stream(
                     }
                 )
                 raise
-            tool_events.put(
-                {
-                    "type": "end",
-                    "tool": tool_name,
-                    "success": bool(getattr(result, "success", False)),
-                    "latency": (_time.monotonic() - started) * 1000,
-                    "result": (getattr(result, "content", "") or "")[:4000],
-                }
-            )
+            end_event = {
+                "type": "end",
+                "tool": tool_name,
+                "success": bool(getattr(result, "success", False)),
+                "latency": (_time.monotonic() - started) * 1000,
+                "result": (getattr(result, "content", "") or "")[:4000],
+            }
+            metadata = getattr(result, "metadata", None)
+            if isinstance(metadata, dict) and metadata.get("audio_url"):
+                end_event["audio_url"] = metadata["audio_url"]
+            tool_events.put(end_event)
             return result
 
         def _run_agent() -> Any:
@@ -2346,12 +2348,17 @@ async def server_memory():
         used = max(0, total - available)
         if total <= 0:
             return {"available": False, "reason": "no_data"}
+        try:
+            cpu_pct = round(psutil.cpu_percent(interval=0.15), 1)
+        except Exception:
+            cpu_pct = None
         return {
             "available": True,
             "mem_pct": round(used / total * 100, 1),
             "used_bytes": used,
             "total_bytes": total,
             "available_bytes": available,
+            "cpu_pct": cpu_pct,
         }
     except Exception as exc:  # noqa: BLE001 — the HUD should simply hide the ring
         return {"available": False, "reason": str(exc)}

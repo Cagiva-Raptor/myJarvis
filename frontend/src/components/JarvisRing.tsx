@@ -78,6 +78,8 @@ interface JarvisRingProps {
   recording?: boolean;
   /** Server memory usage (0-100). Null hides the gauge. */
   memoryPct?: number | null;
+  /** Server CPU usage (0-100). Drives the orange arc; null keeps the default arc. */
+  cpuPct?: number | null;
   memoryUsedBytes?: number | null;
   memoryTotalBytes?: number | null;
 }
@@ -96,6 +98,16 @@ function memorySegmentColor(pct: number): string {
   }
   const t = Math.max(0, Math.min(100, ((pct - 75) / 25) * 100));
   return `color-mix(in srgb, var(--color-error) ${t.toFixed(0)}%, var(--color-accent-amber))`;
+}
+
+// Kleurverloop voor de CPU-boog: groen bij 0%, amber rond 50%, rood bij 100%.
+function cpuSegmentColor(pct: number): string {
+  if (pct <= 50) {
+    const t = Math.max(0, Math.min(100, (pct / 50) * 100));
+    return `color-mix(in srgb, var(--color-accent-amber, #f59e0b) ${t.toFixed(0)}%, #22c55e)`;
+  }
+  const t = Math.max(0, Math.min(100, ((pct - 50) / 50) * 100));
+  return `color-mix(in srgb, #ef4444 ${t.toFixed(0)}%, var(--color-accent-amber, #f59e0b))`;
 }
 
 const MemoryRing = memo(function MemoryRing({
@@ -167,6 +179,7 @@ export function JarvisRing({
   amplitude = 0,
   recording = false,
   memoryPct = null,
+  cpuPct = null,
   memoryUsedBytes = null,
   memoryTotalBytes = null,
 }: JarvisRingProps) {
@@ -177,6 +190,13 @@ export function JarvisRing({
   const pulse = 1 + Math.min(0.55, live * 0.8);
   const accent = 'var(--color-accent)';
   const warm = 'var(--color-accent-amber)';
+  const orangeRadius = 70;
+  const orangeCircumference = 2 * Math.PI * orangeRadius;
+  const safeCpu =
+    typeof cpuPct === 'number' && Number.isFinite(cpuPct)
+      ? Math.max(0, Math.min(100, cpuPct))
+      : null;
+  const cpuSegments = 72;
   const coreColor = recording ? warm : accent;
 
   // 3D-rotatie van de sphere (tumbling in alle richtingen).
@@ -259,9 +279,39 @@ export function JarvisRing({
         memoryTotalBytes={memoryTotalBytes}
       />
 
-      {/* Oranje accentboog draait de andere kant op; ligt dichter naar de kern (binnen de blauwe boog). */}
+      {/* Oranje accentboog draait de andere kant op; lengte en kleur volgen %CPU. */}
       <g className="jarvis-spin-reverse">
-        <circle cx="100" cy="100" r="70" fill="none" stroke={warm} strokeWidth="2.5" strokeDasharray="40 420" strokeLinecap="round" opacity={active ? 1 : 0.7} />
+        {safeCpu === null ? (
+          <circle cx="100" cy="100" r={orangeRadius} fill="none" stroke={warm} strokeWidth="2.5" strokeDasharray="40 420" strokeLinecap="round" opacity={active ? 1 : 0.7} />
+        ) : (
+          <g opacity={active ? 1 : 0.7}>
+            <title>{`Server-CPU: ${Math.round(safeCpu)}%`}</title>
+            <circle
+              cx="100" cy="100" r={orangeRadius} fill="none"
+              stroke={warm} strokeWidth="2.5" opacity="0.16"
+            />
+            {Array.from({ length: cpuSegments }, (_, i) => {
+              const start = i / cpuSegments;
+              const filled = safeCpu / 100;
+              if (start >= filled) return null;
+              const fill = Math.min(1, (filled - start) * cpuSegments);
+              if (fill <= 0) return null;
+              const midPct = (start + fill / cpuSegments / 2) * 100;
+              const length = orangeCircumference * (fill / cpuSegments) + 0.18;
+              const angle = -90 + (i * 360) / cpuSegments;
+              return (
+                <circle
+                  key={i}
+                  cx="100" cy="100" r={orangeRadius} fill="none"
+                  style={{ stroke: cpuSegmentColor(midPct) }}
+                  strokeWidth="2.5"
+                  strokeDasharray={`${length} ${orangeCircumference}`}
+                  transform={`rotate(${angle} 100 100)`}
+                />
+              );
+            })}
+          </g>
+        )}
       </g>
 
       {/* Roterende groep: cyan boog (boven de oranje boog) */}

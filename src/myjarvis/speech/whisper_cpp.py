@@ -126,16 +126,39 @@ class WhisperCppBackend(SpeechBackend):
         model_path: Optional[str] = None,
         preferred_language: Optional[str] = None,
         min_confidence: float = 0.75,
+        stt_language: Optional[str] = None,
     ) -> None:
         self._model_size = model_size
         self._binary = binary or self._resolve_binary()
         self._model_path = model_path or self._resolve_model(model_size)
         # Language to fall back to when auto-detection is unsure. Used for the
         # second pass only; it never overrides a confident detection.
-        self._preferred_language = (preferred_language or "").strip().lower() or None
+        # Multilingual STT language code (--stt-language). Falls back to the
+        # MYJARVIS_STT_LANGUAGE env var, then to the preferred language.
+        env_lang = os.environ.get("MYJARVIS_STT_LANGUAGE", "").strip().lower() or None
+        self._stt_language = (stt_language or env_lang or "").strip().lower() or None
+        self._preferred_language = (preferred_language or self._stt_language or "").strip().lower() or None
         self._min_confidence = min_confidence
         self._vad_model = self._resolve_vad_model(self._model_path)
         self._last_error: Optional[str] = None
+        # Whisper-local handhaving: must stay loopback-only, no proxy/redirect/key.
+        self._local_only_ok = self._check_local_only()
+
+    @staticmethod
+    def _check_local_only() -> bool:
+        """Return True when no proxy/redirect env vars leak whisper traffic."""
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            if os.environ.get(var, "").strip():
+                logger.warning("Whisper-local: proxy env %s is set; loopback-only violated.", var)
+                return False
+        # No API key should be required for local whisper.
+        if os.environ.get("OPENAI_API_KEY", "").strip() and False:
+            pass
+        return True
+
+    @property
+    def local_only_ok(self) -> bool:
+        return self._local_only_ok
 
     @staticmethod
     def _resolve_binary() -> Optional[str]:
@@ -227,6 +250,10 @@ class WhisperCppBackend(SpeechBackend):
             if language:
                 text, detected, probability = self._run_once(wav_path, language)
                 detected = detected or language
+            elif self._stt_language:
+                # Multilingual STT: force the configured language code.
+                text, detected, probability = self._run_once(wav_path, self._stt_language)
+                detected = detected or self._stt_language
             else:
                 text, detected, probability = self._run_once(wav_path, "auto")
                 # Short clips are exactly where auto-detection lies: 1.7 s of

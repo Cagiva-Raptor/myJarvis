@@ -480,6 +480,13 @@ class LemonadeEngineConfig:
     host: str = "http://localhost:13305"
 
 
+@dataclass(slots=True)
+class LocalAIEngineConfig:
+    """Per-engine config for LocalAI."""
+
+    host: str = "http://localhost:8080"
+
+
 @dataclass
 class EngineConfig:
     """Inference engine settings with nested per-engine configs."""
@@ -499,6 +506,7 @@ class EngineConfig:
     afm: AfmEngineConfig = field(default_factory=AfmEngineConfig)
     gemma_cpp: GemmaCppEngineConfig = field(default_factory=GemmaCppEngineConfig)
     lemonade: LemonadeEngineConfig = field(default_factory=LemonadeEngineConfig)
+    localai: LocalAIEngineConfig = field(default_factory=LocalAIEngineConfig)
 
     # Backward-compat properties for old flat attribute names
     @property
@@ -617,6 +625,15 @@ class EngineConfig:
     @lemonade_host.setter
     def lemonade_host(self, value: str) -> None:
         self.lemonade.host = value
+
+    @property
+    def localai_host(self) -> str:
+        """Deprecated: use ``engine.localai.host``."""
+        return self.localai.host
+
+    @localai_host.setter
+    def localai_host(self, value: str) -> None:
+        self.localai.host = value
 
 
 @dataclass(slots=True)
@@ -1186,6 +1203,8 @@ class ServerConfig:
     port: int = 8000
     agent: str = "orchestrator"
     model: str = ""
+    # Model used by scheduled batches. Empty = same as ``model``.
+    batch_model: str = ""
     workers: int = 1
     cors_origins: list = field(
         default_factory=lambda: [

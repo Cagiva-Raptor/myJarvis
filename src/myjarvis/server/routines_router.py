@@ -56,8 +56,12 @@ class BatchPatch(BaseModel):
     enabled: Optional[bool] = None
 
 
-def ask_local_server(prompt: str, port: int, model: str, timeout: int = _RUN_TIMEOUT) -> str:
-    """Run one agent turn against this server and return the reply text."""
+def _is_rate_limit(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "429" in text or "rate limit" in text or "too many requests" in text
+
+
+def _ask_model(prompt: str, port: int, model: str, timeout: int) -> str:
     body = json.dumps(
         {
             "model": model,
@@ -87,6 +91,40 @@ def ask_local_server(prompt: str, port: int, model: str, timeout: int = _RUN_TIM
     if not choices:
         return ""
     return str((choices[0].get("message") or {}).get("content") or "")
+
+
+def ask_local_server(
+    prompt: str,
+    port: int,
+    model: str,
+    timeout: int = _RUN_TIMEOUT,
+    fallbacks: tuple[str, ...] = (),
+) -> str:
+    """Run one agent turn against this server and return the reply text.
+
+    On a rate-limit error (HTTP 429) the remaining models are tried in order,
+    so a scheduled batch is not lost when the main chat model is throttled.
+    """
+    models: List[str] = []
+    for name in (model, *fallbacks):
+        name = (name or "").strip()
+        if name and name not in models:
+            models.append(name)
+    if not models:
+        models = ["gpt-4o"]
+    for index, active in enumerate(models):
+        try:
+            return _ask_model(prompt, port, active, timeout)
+        except Exception as exc:  # noqa: BLE001
+            has_next = index + 1 < len(models)
+            if not has_next or not _is_rate_limit(exc):
+                raise
+            logger.warning(
+                "Batch model %r is rate-limited; retrying with %r",
+                active,
+                models[index + 1],
+            )
+    return ""
 
 
 class RoutineRunner:
@@ -126,11 +164,31 @@ class RoutineRunner:
 
     # -- work ----------------------------------------------------------------
 
-    def _server_settings(self) -> tuple[int, str]:
+    def _server_settings(self) -> tuple[int, str, tuple[str, ...]]:
+        """Port, batch model and 429 fallbacks for scheduled batches.
+
+        ``server.batch_model`` decouples batches from the chat model. When it
+        is empty the chat model is used. Rate-limit fallbacks come from the
+        configured fallback model and model ladder, then the chat model.
+        """
         config = getattr(self._app.state, "config", None)
-        port = getattr(getattr(config, "server", None), "port", 8000) or 8000
-        model = getattr(getattr(config, "server", None), "model", "") or "gpt-4o"
-        return int(port), model
+        server = getattr(config, "server", None)
+        intelligence = getattr(config, "intelligence", None)
+        port = int(getattr(server, "port", 8000) or 8000)
+        model = str(getattr(server, "model", "") or "gpt-4o")
+        batch_model = str(getattr(server, "batch_model", "") or "").strip()
+        primary = batch_model or model
+        fallbacks: List[str] = []
+        fallback = str(getattr(intelligence, "fallback_model", "") or "").strip()
+        if fallback:
+            fallbacks.append(fallback)
+        for name in str(getattr(intelligence, "model_ladder", "") or "").split(","):
+            name = name.strip()
+            if name:
+                fallbacks.append(name)
+        if primary != model:
+            fallbacks.append(model)
+        return port, primary, tuple(fallbacks)
 
     def run_due(self) -> None:
         if self._busy.is_set():
@@ -142,13 +200,15 @@ class RoutineRunner:
 
         self._busy.set()
         try:
-            port, model = self._server_settings()
+            port, model, fallbacks = self._server_settings()
             for batch in due:
                 if self._stop.is_set():
                     return
                 started = _iso_now()
                 try:
-                    result = ask_local_server(batch["prompt"], port, model)
+                    result = ask_local_server(
+                        batch["prompt"], port, model, fallbacks=fallbacks
+                    )
                     store.record_run(
                         batch["id"], result, bool(result.strip()), started_at=started
                     )
@@ -163,10 +223,12 @@ class RoutineRunner:
 
     def run_batch_now(self, batch: Dict[str, Any]) -> Dict[str, Any]:
         """Run one batch and return its stored result."""
-        port, model = self._server_settings()
+        port, model, fallbacks = self._server_settings()
         started = _iso_now()
         try:
-            result = ask_local_server(batch["prompt"], port, model)
+            result = ask_local_server(
+                batch["prompt"], port, model, fallbacks=fallbacks
+            )
             success = bool(result.strip())
             error = ""
         except Exception as exc:  # noqa: BLE001

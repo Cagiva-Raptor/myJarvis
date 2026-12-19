@@ -67,6 +67,9 @@ host = "http://localhost:8080"
 [engine.apple_fm]
 host = "http://localhost:8079"                # OpenAI-compatible shim
 
+[engine.localai]
+host = "http://localhost:8080"                # LocalAI OpenAI-compatible API
+
 # In-process Apple Foundation Models (macOS 26+, Apple Intelligence enabled).
 # Install with: uv pip install -e '.[afm]'
 [engine.afm]
@@ -122,3 +125,5 @@ db_path = "~/.myjarvis/traces.db"
 host = "127.0.0.1"
 port = 8000
 agent = "native_openhands"
+# Model for scheduled batches; empty = same as the chat model.
+batch_model = ""

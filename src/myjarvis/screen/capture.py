@@ -67,11 +67,23 @@ def _mean_diff(a: Optional[list[int]], b: Optional[list[int]]) -> float:
 class ScreenCapture:
     """Capture the screen, skip unchanged frames, optionally mask other apps."""
 
-    def __init__(self, *, private: bool = False, change_threshold: float = 2.0) -> None:
+    def __init__(
+        self,
+        *,
+        private: bool = False,
+        change_threshold: float = 2.0,
+        excluded_apps: Optional[set[str]] = None,
+    ) -> None:
         self.private = private
         self.change_threshold = change_threshold
+        self.excluded_apps: set[str] = {a.strip().lower() for a in (excluded_apps or set()) if a.strip()}
         self._last_thumb: Optional[list[int]] = None
         self._last_frame: Optional[Frame] = None
+
+    def is_excluded(self, app: Optional[str]) -> bool:
+        if not app:
+            return False
+        return app.strip().lower() in self.excluded_apps
 
     @property
     def last_frame(self) -> Optional[Frame]:
@@ -87,6 +99,19 @@ class ScreenCapture:
 
     def capture(self, *, force: bool = False, include_unchanged: bool = False) -> Optional[Frame]:
         """Take a frame. Returns None when nothing changed and forced is off."""
+        # Exclude-apps: never capture when the frontmost app is excluded.
+        try:
+            front = desktop.front_app() if desktop.is_macos() else ""
+        except Exception:
+            front = ""
+        if self.is_excluded(front):
+            return None
+        # Never read password fields.
+        try:
+            if desktop.is_macos() and desktop.is_password_field_focused():
+                return None
+        except Exception:
+            pass
         region = self._region()
         jpeg = desktop.screenshot_bytes(region)
         thumb, width, height = _thumbnail(jpeg)

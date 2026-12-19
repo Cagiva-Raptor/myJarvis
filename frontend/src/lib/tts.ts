@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { synthesizeSpeech, fetchTtsHealth, type TtsHealth } from './api';
+import { apiFetch, synthesizeSpeech, fetchTtsHealth, type TtsHealth } from './api';
 import { reportVoiceState } from './voice-signals';
 import { attachVoiceAnalyser } from './voice-level';
 import { applyAudioOutput } from './audio-devices';
@@ -227,6 +227,51 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     reportVoiceState('idle');
   },
 }));
+
+/** Play a spoken reply produced by the screen agent (local audio URL). */
+export async function playScreenAudio(url: string): Promise<void> {
+  token += 1;
+  const mine = token;
+  teardown();
+  const id = 'screen-reply';
+  useTtsStore.setState({ state: 'loading', speakingId: id, error: null, errorId: null });
+  try {
+    const res = await apiFetch(url);
+    if (!res.ok) throw new Error(`Audio fetch failed: ${res.status}`);
+    const blob = await res.blob();
+    if (mine !== token) return;
+    objectUrl = URL.createObjectURL(blob);
+    const el = new Audio(objectUrl);
+    audio = el;
+    detachLevel = attachVoiceAnalyser(el);
+    el.onended = () => {
+      if (mine !== token) return;
+      teardown();
+      useTtsStore.setState({ state: 'idle', speakingId: null });
+      reportVoiceState('idle');
+    };
+    el.onerror = () => {
+      if (mine !== token) return;
+      teardown();
+      useTtsStore.setState({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
+    };
+    await applyAudioOutput(el);
+    await el.play();
+    if (mine === token) {
+      useTtsStore.setState({ state: 'speaking', speakingId: id });
+      reportVoiceState('speaking');
+    }
+  } catch (err) {
+    if (mine !== token) return;
+    teardown();
+    useTtsStore.setState({
+      state: 'idle',
+      speakingId: null,
+      error: err instanceof Error ? err.message : 'Playback failed',
+      errorId: id,
+    });
+  }
+}
 
 /** Test seam: reset module-level playback handles between cases. */
 export function __resetTtsForTests(): void {

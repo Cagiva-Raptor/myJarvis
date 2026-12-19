@@ -348,6 +348,7 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
 export interface ServerMemoryInfo {
   available: boolean;
   mem_pct?: number | null;
+  cpu_pct?: number | null;
   used_bytes?: number | null;
   total_bytes?: number | null;
   reason?: string;

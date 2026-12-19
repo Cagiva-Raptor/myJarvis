@@ -24,6 +24,7 @@ import {
 } from '../../lib/language';
 import { useSpeech } from '../../hooks/useSpeech';
 import { stopAllSpeech } from '../../lib/tts-stream';
+import { playScreenAudio } from '../../lib/tts';
 import { enqueueMessage, queueSize, readQueue, removeFromQueue } from '../../lib/offline-queue';
 import { runLocalCommand } from '../../lib/local-commands';
 import type {
@@ -124,6 +125,27 @@ export function InputArea() {
     };
   }, []);
   const [queuedCount, setQueuedCount] = useState<number>(() => queueSize());
+  const [liveMode, setLiveMode] = useState<boolean>(false);
+  const [liveBusy, setLiveBusy] = useState<boolean>(false);
+  const toggleLiveMode = useCallback(async () => {
+    if (liveBusy) return;
+    setLiveBusy(true);
+    try {
+      const path = liveMode ? '/v1/screen/live/stop' : '/v1/screen/live/start';
+      const res = await apiFetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setLiveMode((v) => !v);
+      toast.success(liveMode ? 'Live mode stopped' : 'Live mode started');
+    } catch (e) {
+      toast.error(`Live mode failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLiveBusy(false);
+    }
+  }, [liveMode, liveBusy]);
   const [attachments, setAttachments] = useState<Array<{ name: string; content: string }>>([]);
   const [imageAttachments, setImageAttachments] = useState<Array<{ name: string; dataUrl: string }>>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -646,6 +668,9 @@ export function InputArea() {
               tc.latency = data.latency;
               tc.result = data.result;
             }
+            if (typeof data.audio_url === 'string' && data.audio_url) {
+              void playScreenAudio(data.audio_url);
+            }
             setStreamState({
               phase: 'Generating...',
               activeToolCalls: [...toolCalls],
@@ -1149,6 +1174,23 @@ export function InputArea() {
                 reason={micReason}
               />
             )}
+            <button
+              type="button"
+              onClick={() => void toggleLiveMode()}
+              disabled={liveBusy}
+              title={liveMode ? 'Stop live mode (experimental)' : 'Start live mode (experimental)'}
+              className="inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: '50%',
+                background: liveMode ? 'var(--color-accent)' : 'transparent',
+                color: liveMode ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              <span style={{ fontSize: 10, fontFamily: 'var(--font-hud)' }}>LIVE*</span>
+            </button>
             {hasText && (
               <button
                 onClick={() => void sendMessage()}
