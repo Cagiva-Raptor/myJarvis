@@ -22,11 +22,11 @@ from typing import List, Optional
 from myjarvis.core.paths import get_config_dir
 from myjarvis.core.registry import SpeechRegistry
 from myjarvis.speech._stubs import SpeechBackend, TranscriptionResult
-from myjarvis.speech.whisper_cpp import (
+from myjarvis.speech.audio_utils import (
     _MIN_AUDIO_PEAK,
     _MIN_SPEECH_DURATION_SECONDS,
-    WhisperCppBackend,
     _analyze_wav,
+    _to_wav,
 )
 
 
@@ -55,9 +55,14 @@ class ParakeetCppBackend(SpeechBackend):
         self,
         binary: Optional[str] = None,
         model_path: Optional[str] = None,
+        preferred_language: Optional[str] = None,
+        stt_language: Optional[str] = None,
     ) -> None:
         self._binary = binary or self._resolve_binary()
         self._model_path = model_path or self._resolve_model()
+        env_lang = os.environ.get("MYJARVIS_STT_LANGUAGE", "").strip().lower() or None
+        self._stt_language = (stt_language or env_lang or preferred_language or "").strip().lower() or None
+        self._preferred_language = (preferred_language or self._stt_language or "").strip().lower() or None
         self._last_error: Optional[str] = None
 
     @staticmethod
@@ -110,7 +115,7 @@ class ParakeetCppBackend(SpeechBackend):
         with tempfile.TemporaryDirectory(prefix="jarvis-stt-") as tmpdir:
             source = Path(tmpdir) / f"input{suffix}"
             source.write_bytes(audio)
-            wav_path = WhisperCppBackend._to_wav(source, Path(tmpdir) / "audio.wav")
+            wav_path = _to_wav(source, Path(tmpdir) / "audio.wav")
             duration, peak = _analyze_wav(wav_path)
             if duration < _MIN_SPEECH_DURATION_SECONDS or peak < _MIN_AUDIO_PEAK:
                 self._last_error = None
@@ -121,12 +126,22 @@ class ParakeetCppBackend(SpeechBackend):
                     duration_seconds=duration,
                     segments=[],
                 )
-            text = self._run_once(wav_path, language)
+            # Handy does NOT pass a language hint: Parakeet detects the
+            # language automatically. Passing --language can cause the model
+            # to mishear Dutch as Russian. So we never pass a language hint.
+            text = self._run_once(wav_path, None)
+            effective_language = None
+            # If the result still contains Cyrillic, retry once more without
+            # any hint (should be the same, but guards against flukes).
+            if any('\u0400' <= ch <= '\u04ff' for ch in text):
+                retry = self._run_once(wav_path, None)
+                if retry.strip() and not any('\u0400' <= ch <= '\u04ff' for ch in retry):
+                    text = retry
 
         self._last_error = None
         return TranscriptionResult(
             text=text,
-            language=language or None,
+            language=effective_language or _script_language(text),
             confidence=None,
             duration_seconds=duration,
             segments=[],
@@ -183,3 +198,10 @@ class ParakeetCppBackend(SpeechBackend):
 
     def supported_formats(self) -> List[str]:
         return ["wav", "mp3", "m4a", "ogg", "flac", "webm", "mp4", "aiff", "caf"]
+
+
+def _script_language(text: str) -> Optional[str]:
+    """Language hint from the script alone: Cyrillic means Russian output."""
+    if any("\u0400" <= ch <= "\u04ff" for ch in text):
+        return "ru"
+    return None

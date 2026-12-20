@@ -164,6 +164,7 @@ export function InputArea() {
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
   const voiceAutoSend = useAppStore((s) => s.settings.voiceAutoSend);
+  const openMikeEnabled = useAppStore((s) => s.settings.openMikeEnabled);
   const replyInInputLanguage = useAppStore((s) => s.settings.replyInInputLanguage);
   const setLastReplyLanguage = useAppStore((s) => s.setLastReplyLanguage);
   const setConversationLanguage = useAppStore((s) => s.setConversationLanguage);
@@ -189,11 +190,39 @@ export function InputArea() {
     startRecording,
     stopRecording,
     getLastLanguage,
+    audioLevel: speechAudioLevel,
   } = useSpeech({
-    autoStopOnSilence: voiceAutoSend,
+    autoStopOnSilence: voiceAutoSend || openMikeEnabled,
+    openMike: openMikeEnabled,
     onTranscript: (text, language) => {
+      // Backend no longer returns a language hint (Parakeet detects it
+      // internally). Detect the language from the transcribed text instead.
+      const detected = detectLanguage(text) || normalizeLanguage(language);
+      const settings = useAppStore.getState().settings;
+      const expected = normalizeLanguage(settings.speechLanguage ?? 'auto');
+      // If the detected language does not match the expected language,
+      // ask for manual confirmation before sending the prompt.
+      // When speechLanguage is 'auto', fall back to the chat language or
+      // Dutch as the expected language.
+      const chatLang = useAppStore.getState().conversations.find(
+        (c) => c.id === useAppStore.getState().activeId,
+      )?.language;
+      const fallbackExpected = normalizeLanguage(chatLang) || 'nl';
+      const effectiveExpected = expected ?? fallbackExpected;
+      // Cyrillic text is Russian: the speech model's known failure mode here.
+      const cyrillic = /[\u0400-\u04FF]/.test(text);
+      // Unknown language (short text, no stopwords) also needs confirmation when
+      // the expected language is not clearly matched, so the check never silently passes.
+      const mismatch = cyrillic || (detected !== null && detected !== effectiveExpected) || detected === null;
+      if (mismatch) {
+        const label = cyrillic ? 'ru' : (detected ?? 'onbekend');
+        const ok = window.confirm(
+          `De transcriptie lijkt ${label} te zijn, maar je verwacht ${effectiveExpected}. Wil je de prompt toch uitvoeren?\n\n"${text}"`,
+        );
+        if (!ok) return;
+      }
       voiceInputRef.current = true;
-      pendingVoiceLanguageRef.current = normalizeLanguage(language);
+      pendingVoiceLanguageRef.current = detected;
       setInput('');
       void sendMessageRef.current?.(text);
     },
@@ -878,6 +907,16 @@ export function InputArea() {
     return () => window.removeEventListener('myjarvis-mic-toggle', handler);
   }, [handleMicClick]);
 
+  // Global keyboard shortcut (Ctrl+Space) from the Tauri app, even when
+  // minimized.
+  useEffect(() => {
+    const handler = () => {
+      void handleMicClick();
+    };
+    window.addEventListener('myjarvis-start-recording', handler);
+    return () => window.removeEventListener('myjarvis-start-recording', handler);
+  }, [handleMicClick]);
+
   // Push-to-talk: hold Ctrl+Space to record, release to transcribe and send.
   // Ignored while a text field has focus, so the shortcut never eats a key
   // the user meant for the composer.
@@ -1180,6 +1219,7 @@ export function InputArea() {
                 onClick={handleMicClick}
                 disabled={micDisabled}
                 reason={micReason}
+                audioLevel={speechAudioLevel ?? 0}
               />
             )}
             <button
