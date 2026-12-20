@@ -161,7 +161,7 @@ export function detectLanguage(text: string): LanguageCode | null {
   const [best, bestScore] = ranked[0];
   const runnerUp = ranked[1][1];
 
-  if (bestScore < 2) return null;
+  if (bestScore < 1) return null;
   if (bestScore === runnerUp) return null;
   return best;
 }
