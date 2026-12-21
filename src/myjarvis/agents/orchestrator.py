@@ -461,7 +461,6 @@ class OrchestratorAgent(ToolUsingAgent):
                 # "done" messages for Home Assistant and other actions.
                 if (
                     not action_claim_retried
-                    and not all_tool_results
                     and self._looks_like_action_claim(content, input)
                 ):
                     action_claim_retried = True
@@ -472,16 +471,11 @@ class OrchestratorAgent(ToolUsingAgent):
                         Message(
                             role=Role.USER,
                             content=(
-                                "Je beweerde een actie uit te voeren, maar je "
-                                "riep geen tool aan. Voordat je de actie nu "
-                                "uitvoert, controleer eerst de huidige status "
-                                "met een beschikbare lees-/status-tool: de "
-                                "gebruiker kan het ondertussen zelf al gedaan "
-                                "hebben (bijv. 'Licht bureau uit'). Als het al "
-                                "in de gewenste staat is, meld dat het al "
-                                "gedaan is en voer de actie niet opnieuw uit. "
-                                "Roep anders de juiste tool aan of corrigeer "
-                                "je antwoord."
+                                "Je beweerde een actie uit te voeren, maar riep "
+                                "geen tool aan. Roep de juiste tool aan of "
+                                "corrigeer je antwoord. Beweer nooit een "
+                                "voltooide of lopende actie zonder "
+                                "tool-resultaat."
                             ),
                         )
                     )
@@ -701,32 +695,44 @@ class OrchestratorAgent(ToolUsingAgent):
 
     @staticmethod
     def _looks_like_action_claim(content: str, user_input: str) -> bool:
-        """Heuristic: the answer claims an action was done, but no tool ran."""
+        """Heuristic: answer claims or promises an action, but no tool ran."""
         text = (content or "").lower()
-        user = (user_input or "").lower()
         if not text.strip():
             return False
-        # User must be asking for an action.
-        action_intent = any(
-            w in user
-            for w in (
-                "open", "zet", "start", "stop", "maak", "verwijder", "update",
-                "turn on", "turn off", "enable", "disable", "create", "delete",
-                "call", "roep", "stuur", "send", "schakel", "activeer",
-            )
+        user = (user_input or "").lower()
+
+        # Phrases that promise an in-progress or completed action.
+        action_phrases = (
+            "ik ga", "ik zal", "ik doe", "ik archiveer", "ik verwijder",
+            "ik open", "ik start", "ik stop", "ik zet", "nu alsnog", "alnog",
+            "wordt nu", "doe het nu", "archiveer ze", "i will", "i'll",
+            "going to", "let me", "right now", "right away",
+            "gearchiveerd", "archiveren", "archiveer", "gedaan", "uitgevoerd",
+            "verwijderd", "geopend", "gestart", "gestopt", "aangezet",
+            "uitgezet", "toegevoegd", "opgeslagen", "bijgewerkt",
+            "verstuurd", "opened", "started", "stopped", "turned on",
+            "turned off", "created", "deleted", "saved", "updated", "sent",
+            "called", "archived", "executed", "enabled", "disabled",
         )
-        if not action_intent:
+        if not any(p in text for p in action_phrases):
             return False
-        claim_phrases = (
-            "geopend", "aangezet", "uitgezet", "gestart", "gestopt",
-            "gedaan", "uitgevoerd", "ingeschakeld", "uitgeschakeld",
-            "gemaakt", "verwijderd", "toegevoegd", "opgeslagen",
-            "bijgewerkt", "verstuurd", "aangeroepen",
-            "opened", "turned on", "turned off", "started", "stopped",
-            "done", "executed", "enabled", "disabled", "created", "deleted",
-            "added", "saved", "updated", "sent", "called",
+
+        # Only trigger when the user asked for an action, or the answer
+        # itself promises one (covers follow-up turns without action words).
+        action_intent_words = (
+            "open", "zet", "start", "stop", "maak", "verwijder", "update",
+            "archiveer", "archive", "archief", "verplaats", "move",
+            "turn on", "turn off", "enable", "disable", "create", "delete",
+            "call", "roep", "stuur", "send", "schakel", "activeer",
         )
-        return any(p in text for p in claim_phrases)
+        user_action = any(w in user for w in action_intent_words)
+        promise_markers = (
+            "nu", "straks", "direct", "meteen", "alnog", "wordt", "zo ",
+            "binnenkort", "ik ga", "ik zal", "ik doe", "ik archiveer",
+            "i will", "i'll", "going to", "let me",
+        )
+        has_promise_marker = any(m in text for m in promise_markers)
+        return user_action or has_promise_marker
 
 
 __all__ = ["OrchestratorAgent"]

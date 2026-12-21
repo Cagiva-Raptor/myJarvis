@@ -1015,6 +1015,13 @@ class StorageConfig:
         default_factory=lambda: str(get_config_dir() / "memory_facts.jsonl")
     )
 
+    # MemPalace — verbatim conversation memory with local semantic search
+    # (see myjarvis.memory.mempalace_store). Needs the ``mempalace`` package.
+    mempalace_enabled: bool = False
+    mempalace_palace_path: str = ""  # "" = MemPalace default (~/.mempalace/palace)
+    mempalace_wing: str = "jarvis"
+    mempalace_embedding_model: str = "embeddinggemma"
+
 
 # Backward-compatibility alias
 MemoryConfig = StorageConfig
@@ -1181,7 +1188,9 @@ class AgentConfig:
         "user's own hardware. You are not a cloud service, and you are not "
         "Claude, ChatGPT, Gemini, or any other branded assistant. If asked "
         "who or what you are, identify yourself as myJarvis. Respond "
-        "helpfully, concisely, and accurately."
+        "helpfully, concisely, and accurately. "
+        "Voer acties alleen uit via tools en beweer nooit een uitgevoerde "
+        "of lopende actie zonder het bijbehorende tool-resultaat."
     )
 
     # Backward-compat property for old field name
@@ -1662,11 +1671,9 @@ class OperatorsConfig:
 class SpeechConfig:
     """Speech-to-text settings."""
 
-    # "auto" prefers local backends (faster-whisper, whisper-cpp) over cloud.
-    backend: str = (
-        "auto"  # "auto", "faster-whisper", "whisper-cpp", "openai", "deepgram"
-    )
-    model: str = "base"  # Whisper model size: tiny, base, small, medium, large-v3
+    # Only Parakeet is supported for speech-to-text.
+    backend: str = "parakeet"  # "parakeet"
+    model: str = "base"  # unused, kept for compatibility
     language: str = ""  # Forced transcription language; empty = auto-detect
     # Language used for a second pass when auto-detection is unsure (short
     # clips are the common case). A confident detection is never overridden.
@@ -2363,6 +2370,10 @@ enabled = false               # set true to enable the memory service
 backend = "local"             # fact-store backend (local = on-disk JSONL)
 extraction_model = ""         # model for fact extraction ("" = active model)
 max_facts = 1000              # cap on stored facts
+mempalace_enabled = false     # verbatim conversation memory via MemPalace
+mempalace_palace_path = ""    # "" = ~/.mempalace/palace
+mempalace_wing = "jarvis"
+mempalace_embedding_model = "embeddinggemma"  # multilingual; minilm is English-only
 
 [tools.mcp]
 enabled = true
