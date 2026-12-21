@@ -26,7 +26,12 @@ class GmailArchiveTool(BaseTool):
                 "account from a digest_collect or knowledge_search result (the "
                 "'uid=' field and the mail's source/account id). Works for every "
                 "connected IMAP account, not just Gmail. Account defaults to "
-                "'gmail_imap'."
+                "'gmail_imap'. "
+                "Om alle mails van een categorie te archiveren (bijv. "
+                "testflight), roep deze tool direct aan met category='...' "
+                "(en optioneel account='...'); de tool haalt de lijst zelf op. "
+                "Meld pas na een succesvol tool-resultaat dat de mails "
+                "gearchiveerd zijn."
             ),
             parameters={
                 "type": "object",
