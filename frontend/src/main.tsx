@@ -21,7 +21,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
-import { initApiBase } from './lib/api';
+import { initApiBase, isTauri } from './lib/api';
 import { initAnalytics } from './lib/analytics';
 import { applyColorTheme } from './lib/appearance';
 import './index.css';
@@ -46,11 +46,16 @@ function applyTheme() {
 
 applyTheme();
 
-// When a new service worker takes control (after an update), reload so the
-// page picks up the freshly precached assets instead of the stale ones.
-if ('serviceWorker' in navigator) {
+// PWA service worker: only in a real web browser. The Tauri app is served
+// from tauri://localhost and cannot register a service worker there.
+if (import.meta.env.PROD && !isTauri() && 'serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     window.location.reload();
+  });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // PWA support is optional; never let it break the app.
+    });
   });
 }
 

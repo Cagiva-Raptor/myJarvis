@@ -28,6 +28,9 @@ export default defineConfig({
       // default fallback to avoid a "non-precached-url" runtime error.
       navigateFallback: null,
       registerType: 'autoUpdate',
+      // Tauri serves the app from tauri://localhost, where service workers
+      // are not supported. main.tsx registers /sw.js itself in web browsers.
+      injectRegister: false,
       manifest: {
         name: 'myJarvis',
         short_name: 'Jarvis',
