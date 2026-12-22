@@ -102,6 +102,8 @@ export function spokenForm(text: string): string {
     .replace(/^#{1,6}\s*/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*\d+[.)]\s+/gm, '')
+    .replace(/\s*\(CET\)/gi, '')
+    .replace(/\bCET\b/gi, 'Central European Time')
     .replace(/[*_~`#>]+/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();

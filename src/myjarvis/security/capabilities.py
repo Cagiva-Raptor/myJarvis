@@ -224,6 +224,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "show_3d": [],
     "edit_3d": [],
     "hide_3d": [],
+    "desktop_safe": [Capability.SYSTEM_ADMIN],
     "calendar_search": [Capability.FILE_READ],
     "calendar_upcoming": [Capability.FILE_READ],
     "cancel_scheduled_task": [Capability.SCHEDULE_CREATE],

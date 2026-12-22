@@ -58,6 +58,41 @@ def _serialize(action: PendingAction) -> Dict[str, Any]:
     }
 
 
+@router.get("/v1/desktop/stop")
+async def get_desktop_stop() -> Dict[str, Any]:
+    from myjarvis.tools.desktop_safe import is_stopped, is_view_only
+
+    return {"stopped": is_stopped(), "view_only": is_view_only()}
+
+
+@router.get("/v1/desktop/judge")
+async def get_desktop_judge() -> Dict[str, Any]:
+    from myjarvis.tools.desktop_judge import load_config
+
+    return load_config()
+
+
+@router.post("/v1/desktop/judge")
+async def set_desktop_judge(body: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    from myjarvis.tools.desktop_judge import save_config
+
+    return save_config(dict(body or {}))
+
+
+@router.post("/v1/desktop/stop")
+async def set_desktop_stop(body: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    from myjarvis.tools.desktop_safe import is_stopped, set_stop
+
+    active = bool((body or {}).get("active", True))
+    set_stop(active)
+    if active:
+        _get_store().expire_stale()
+        for pending in _get_store().list_pending():
+            if pending.action_type == "desktop_control":
+                _get_store().update_status(pending.id, "denied", reason="emergency stop")
+    return {"stopped": is_stopped()}
+
+
 @router.get("/v1/approvals/pending")
 async def list_pending_approvals() -> Dict[str, Any]:
     store = _get_store()
@@ -93,6 +128,15 @@ async def approve_action(
     tool_output: Optional[str] = None
     if action.action_type == "tool_call":
         tool_output = await _run_tool_action(action.payload)
+    if action.action_type == "desktop_control":
+        from myjarvis.tools.desktop_safe import is_stopped
+        from myjarvis.tools.desktop_control import DesktopControlTool
+
+        if is_stopped():
+            raise HTTPException(status_code=409, detail="Emergency stop is on; action not run")
+        payload = dict(action.payload or {})
+        result_tool = DesktopControlTool().execute(**payload)
+        tool_output = result_tool.content if result_tool.success else f"FAILED: {result_tool.content}"
     if action.action_type == "create_tool":
         try:
             from myjarvis.tools.tool_creation import create_tool_from_payload

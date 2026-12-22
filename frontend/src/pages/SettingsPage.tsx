@@ -25,14 +25,23 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
+import {
+  COLOR_THEMES,
+  applyColorTheme,
+  imageFileToDataUrl,
+  loadDashboardBackground,
+  saveDashboardBackground,
+} from '../lib/appearance';
 import { getSessionToken } from '../lib/auth';
 import { UsersSettings } from '../components/UsersSettings';
 import {
   INPUT_KEY,
+  INPUT_LABEL_KEY,
   OUTPUT_KEY,
   listAudioDevices,
   playTestTone,
   preferredInputDevice,
+  preferredInputLabel,
   preferredOutputDevice,
   type AudioDevice,
 } from '../lib/audio-devices';
@@ -84,6 +93,8 @@ import { useSpeech } from '../hooks/useSpeech';
 import { useTtsStore } from '../lib/tts';
 import { isEmbedOnlyModel } from '../lib/model-capabilities';
 import { LANGUAGES, detectLanguage, type LanguageCode } from '../lib/language';
+import { applyVoiceHotkey } from '../lib/voice-hotkey';
+import { apiFetch } from '../lib/api';
 import { CopyMessageButton } from '../components/Chat/MessageBubble';
 import { SpeakMessageButton } from '../components/Chat/SpeakMessageButton';
 import { TranslateMessageButton } from '../components/Chat/TranslateMessageButton';
@@ -711,6 +722,110 @@ function Section({
   );
 }
 
+type GuardianConfig = {
+  name: string;
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  auto_allow: string[];
+  timeout_seconds: number;
+};
+
+const GUARDIAN_AUTO_OPTIONS = ['move', 'scroll', 'screenshot', 'pointer', 'frontmost'] as const;
+
+function GuardianSettings() {
+  const [cfg, setCfg] = useState<GuardianConfig | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiFetch('/v1/desktop/judge')
+      .then((r) => r.json())
+      .then((data: GuardianConfig) => setCfg(data))
+      .catch(() => setError('Guardian settings could not be loaded.'));
+  }, []);
+
+  const save = async (update: Partial<GuardianConfig>) => {
+    setError(null);
+    try {
+      const res = await apiFetch('/v1/desktop/judge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(update),
+      });
+      setCfg(await res.json());
+    } catch {
+      setError('Guardian settings could not be saved.');
+    }
+  };
+
+  if (!cfg) return null;
+
+  const inputStyle = { background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' };
+
+  return (
+    <>
+      <SettingRow
+        label={`${cfg.name} (local approval model)`}
+        description="Decides per desktop action whether you must approve it. Runs locally. Typing, keys and opening apps always ask you."
+      >
+        <button
+          type="button"
+          onClick={() => void save({ enabled: !cfg.enabled })}
+          aria-pressed={cfg.enabled}
+          className="px-3 py-1.5 rounded-lg text-xs cursor-pointer"
+          style={{ background: cfg.enabled ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: cfg.enabled ? '#fff' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
+        >
+          {cfg.enabled ? 'On' : 'Off'}
+        </button>
+      </SettingRow>
+      <SettingRow label="Guardian model" description="Ollama model name, for example qwen3-bexpo:latest.">
+        <input
+          key={cfg.model}
+          defaultValue={cfg.model}
+          onBlur={(e) => {
+            const model = e.target.value.trim();
+            if (model && model !== cfg.model) void save({ model });
+          }}
+          className="w-52 px-2 py-1.5 rounded-lg text-xs outline-none"
+          style={inputStyle}
+        />
+      </SettingRow>
+      <SettingRow label="Guardian address" description="Where the local model listens. Default Ollama: http://127.0.0.1:11434/v1">
+        <input
+          key={cfg.base_url}
+          defaultValue={cfg.base_url}
+          onBlur={(e) => {
+            const base_url = e.target.value.trim();
+            if (base_url && base_url !== cfg.base_url) void save({ base_url });
+          }}
+          className="w-52 px-2 py-1.5 rounded-lg text-xs outline-none"
+          style={inputStyle}
+        />
+      </SettingRow>
+      <SettingRow label="Allowed without asking" description="Actions Guardian may run without asking you. Typing, keys and opening apps are never included.">
+        <div className="flex flex-wrap gap-1.5 justify-end max-w-xs">
+          {GUARDIAN_AUTO_OPTIONS.map((opt) => {
+            const on = cfg.auto_allow.includes(opt);
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => void save({ auto_allow: on ? cfg.auto_allow.filter((a) => a !== opt) : [...cfg.auto_allow, opt] })}
+                aria-pressed={on}
+                className="px-2 py-1 rounded text-xs cursor-pointer"
+                style={{ background: on ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: on ? '#fff' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
+              >
+                {opt}
+              </button>
+            );
+          })}
+        </div>
+      </SettingRow>
+      {error && <p className="text-xs" style={{ color: 'var(--color-error)' }}>{error}</p>}
+    </>
+  );
+}
+
 function SettingRow({ label, description, descriptionColor, device, children }: { label: React.ReactNode; description?: React.ReactNode; descriptionColor?: string; device?: boolean; children: React.ReactNode }) {
   return (
     <div className="setting-row flex items-center justify-between py-3">
@@ -935,13 +1050,15 @@ export function SettingsPage() {
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [speechBackendAvailable, setSpeechBackendAvailable] = useState<boolean | null>(null);
   const [ttsBackend, setTtsBackend] = useState<TtsHealth | null>(null);
+  const [dashboardBackground, setDashboardBackground] = useState<string>(loadDashboardBackground);
+  const [backgroundError, setBackgroundError] = useState('');
   const [voiceEngines, setVoiceEngines] = useState<TtsEngine[]>([]);
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<{ code: string; message: string } | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const [audioInputs, setAudioInputs] = useState<AudioDevice[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<AudioDevice[]>([]);
-  const [inputDevice, setInputDevice] = useState(() => preferredInputDevice());
+  const [inputDevice, setInputDevice] = useState(() => (isTauri() ? preferredInputLabel() : preferredInputDevice()));
   const [outputDevice, setOutputDevice] = useState(() => preferredOutputDevice());
   const [testingAudio, setTestingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -993,13 +1110,38 @@ export function SettingsPage() {
 
   useEffect(() => {
     let alive = true;
-    void listAudioDevices()
-      .then(({ inputs, outputs }) => {
+    const loadNativeInputs = async () => {
+      if (!isTauri()) return false;
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const names = await invoke<string[]>('mic_list_devices');
+        if (!alive) return true;
+        setAudioInputs(names.map((name) => ({ deviceId: name, label: name })));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    void (async () => {
+      const native = await loadNativeInputs();
+      if (native) {
         if (!alive) return;
-        setAudioInputs(inputs);
-        setAudioOutputs(outputs);
-      })
-      .catch(() => {});
+        try {
+          const { outputs } = await listAudioDevices();
+          if (alive) setAudioOutputs(outputs);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!alive) return;
+      void listAudioDevices()
+        .then(({ inputs, outputs }) => {
+          if (!alive) return;
+          if (!isTauri()) setAudioInputs(inputs);
+          setAudioOutputs(outputs);
+        })
+        .catch(() => {});
+    })();
     return () => {
       alive = false;
     };
@@ -1007,6 +1149,14 @@ export function SettingsPage() {
 
   const handleRefreshAudioDevices = useCallback(async () => {
     try {
+      if (isTauri()) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const names = await invoke<string[]>('mic_list_devices');
+        setAudioInputs(names.map((name) => ({ deviceId: name, label: name })));
+        const { outputs } = await listAudioDevices();
+        setAudioOutputs(outputs);
+        return;
+      }
       const { inputs, outputs } = await listAudioDevices(true);
       setAudioInputs(inputs);
       setAudioOutputs(outputs);
@@ -1290,6 +1440,78 @@ export function SettingsPage() {
                   );
                 })}
               </div>
+            </SettingRow>
+            <SettingRow label="Color theme" description="Accent color for buttons, highlights and the HUD">
+              <select
+                value={settings.colorTheme ?? 'cyan'}
+                onChange={(e) => {
+                  updateSettings({ colorTheme: e.target.value });
+                  applyColorTheme(e.target.value, document.documentElement.classList.contains('dark'));
+                  showSaved();
+                }}
+                className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
+                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
+              >
+                {COLOR_THEMES.map((t) => (
+                  <option key={t.id} value={t.id}>{t.label}</option>
+                ))}
+              </select>
+            </SettingRow>
+            <SettingRow label="Dashboard background" description={backgroundError || 'Image behind the System Overview. Stored on this device only.'}>
+              <div className="flex items-center gap-2">
+                {dashboardBackground && (
+                  <img src={dashboardBackground} alt="" className="w-10 h-7 rounded object-cover" />
+                )}
+                <label
+                  className="text-xs px-3 py-1.5 rounded-lg cursor-pointer"
+                  style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                >
+                  Choose image
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        const dataUrl = await imageFileToDataUrl(file);
+                        saveDashboardBackground(dataUrl);
+                        setDashboardBackground(dataUrl);
+                        setBackgroundError('');
+                        showSaved();
+                      } catch (err) {
+                        setBackgroundError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  />
+                </label>
+                {dashboardBackground && (
+                  <button
+                    onClick={() => {
+                      saveDashboardBackground('');
+                      setDashboardBackground('');
+                      showSaved();
+                    }}
+                    className="text-xs px-2 py-1.5 rounded-lg cursor-pointer"
+                    style={{ color: 'var(--color-text-tertiary)' }}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </SettingRow>
+            <SettingRow label="Background strength" description={`${Math.round((settings.dashboardBackgroundOpacity ?? 0.35) * 100)}% visible`}>
+              <input
+                type="range"
+                min="0.05"
+                max="1"
+                step="0.05"
+                value={settings.dashboardBackgroundOpacity ?? 0.35}
+                onChange={(e) => updateSettings({ dashboardBackgroundOpacity: Math.round(parseFloat(e.target.value) * 20) / 20 })}
+                className="w-44 cursor-pointer"
+              />
             </SettingRow>
             <SettingRow label="Font size" device>
               <select
@@ -1855,6 +2077,44 @@ export function SettingsPage() {
                 />
               </button>
             </SettingRow>
+            <SettingRow
+              label="Push-to-talk shortcut"
+              description="Hold this shortcut anywhere on the Mac to record; release to send. Desktop app only. Default ctrl+space."
+            >
+              <input
+                key={settings.voiceHotkey ?? 'ctrl+space'}
+                defaultValue={settings.voiceHotkey ?? 'ctrl+space'}
+                onBlur={async (e) => {
+                  const spec = e.target.value.trim().toLowerCase() || 'ctrl+space';
+                  const err = await applyVoiceHotkey(spec);
+                  if (err) { window.alert(`Shortcut not set: ${err}`); e.target.value = settings.voiceHotkey ?? 'ctrl+space'; return; }
+                  updateSettings({ voiceHotkey: spec });
+                  showSaved();
+                }}
+                className="w-36 px-2 py-1.5 rounded-lg text-xs outline-none"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              />
+            </SettingRow>
+            <SettingRow label="Open mike" description="Continuous listening: auto-send and keep listening (requires Auto-send after silence)">
+              <button
+                onClick={() => { updateSettings({ openMikeEnabled: !settings.openMikeEnabled }); showSaved(); }}
+                disabled={!settings.speechEnabled || !settings.voiceAutoSend}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.openMikeEnabled && settings.speechEnabled && settings.voiceAutoSend ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                  opacity: settings.speechEnabled && settings.voiceAutoSend ? 1 : 0.4,
+                  cursor: settings.speechEnabled && settings.voiceAutoSend ? 'pointer' : 'default',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.openMikeEnabled && settings.speechEnabled && settings.voiceAutoSend ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
             <SettingRow label="Text-to-Speech" description="Show a read-aloud button on assistant replies">
               <button
                 onClick={() => { updateSettings({ voiceOutputEnabled: !settings.voiceOutputEnabled }); showSaved(); }}
@@ -2086,6 +2346,109 @@ export function SettingsPage() {
                 Set up a speech backend to use voice input.
               </div>
             )}
+          </Section>
+
+          {/* Audio devices */}
+          <Section title="Audio devices" device>
+            <SettingRow label="Microphone" description="Used for voice input and the wake word">
+              <select
+                value={inputDevice}
+                onChange={(e) => {
+                  setInputDevice(e.target.value);
+                  try {
+                    localStorage.setItem(INPUT_KEY, e.target.value);
+                    const chosen = audioInputs.find((d) => d.deviceId === e.target.value);
+                    if (e.target.value && chosen) localStorage.setItem(INPUT_LABEL_KEY, chosen.label);
+                    else localStorage.removeItem(INPUT_LABEL_KEY);
+                  } catch { /* ignore */ }
+                }}
+                className="w-52 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              >
+                <option value="">System default</option>
+                {audioInputs.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
+                ))}
+              </select>
+            </SettingRow>
+            <SettingRow label="Speakers" description="Used for spoken replies. Browsers without device choice use the system output.">
+              <select
+                value={outputDevice}
+                onChange={(e) => {
+                  setOutputDevice(e.target.value);
+                  try { localStorage.setItem(OUTPUT_KEY, e.target.value); } catch { /* ignore */ }
+                }}
+                className="w-52 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              >
+                <option value="">System default</option>
+                {audioOutputs.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleTestAudio()}
+                disabled={testingAudio}
+                className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
+                style={{
+                  background: 'var(--color-bg-secondary)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text)',
+                  opacity: testingAudio ? 0.5 : 1,
+                }}
+              >
+                <Play size={12} />
+                {testingAudio ? '...' : 'Test'}
+              </button>
+            </SettingRow>
+            <div className="mt-2 px-1 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRefreshAudioDevices()}
+                className="px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
+                style={{
+                  background: 'var(--color-bg-secondary)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text)',
+                }}
+              >
+                <Mic size={12} />
+                Toon apparaatnamen
+              </button>
+              {isTauri() && (
+                <a
+                  href="x-apple.systempreferences:com.apple.Sound-Settings.extension"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void import('@tauri-apps/plugin-shell')
+                      .then(({ open }) =>
+                        open('x-apple.systempreferences:com.apple.Sound-Settings.extension'),
+                      )
+                      .catch(() => {});
+                  }}
+                  className="px-2 py-1 rounded text-xs inline-flex items-center gap-1 no-underline"
+                  style={{
+                    background: 'var(--color-bg-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  <Mic size={12} />
+                  Open Systeeminstellingen → Geluid → Invoer
+                </a>
+              )}
+            </div>
+            {audioError && (
+              <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                {audioError}
+              </div>
+            )}
+          </Section>
+
+          {/* Desktop control (Guardian) */}
+          <Section title="Desktop control" device>
+            <GuardianSettings />
           </Section>
 
           {/* Screen control */}
@@ -2604,19 +2967,17 @@ export function SettingsPage() {
             <SettingRow label="Atlas Cloud" description="Models routed through Atlas Cloud">
               <ApiKeyInput keyName="ATLASCLOUD_API_KEY" placeholder="Atlas Cloud API key" />
             </SettingRow>
-          </Section>
-
-          {/* GitHub Copilot */}
-          <Section title="GitHub Copilot">
             <SettingRow
-              label="Token"
+              label="GitHub Copilot"
               description="Copilot token for the OpenAI-compatible endpoint. Saved on this machine in credentials.toml, never in git."
             >
               <ApiKeyInput keyName="UZU_API_KEY" placeholder="Copilot token" toolName="copilot" />
             </SettingRow>
-            <SettingRow label="Models" description="Models this token serves. Click one to use it in chat.">
-              <CopilotModelList />
-            </SettingRow>
+            <div className="pl-6 border-l-2 ml-2 mb-3" style={{ borderColor: 'var(--color-border)' }}>
+              <SettingRow label="Copilot models" description="Models this token serves. Click one to use it in chat.">
+                <CopilotModelList />
+              </SettingRow>
+            </div>
           </Section>
 
           {/* Tools */}
@@ -2779,6 +3140,22 @@ export function SettingsPage() {
 
           {/* Model defaults */}
           <Section title="Model Defaults">
+            <SettingRow label="Show Reasoning" description="Show the model's thinking above each answer in a box you can open">
+              <button
+                onClick={() => { updateSettings({ showReasoning: !settings.showReasoning }); showSaved(); }}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                aria-pressed={settings.showReasoning ?? false}
+                style={{ background: settings.showReasoning ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.showReasoning ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
             <SettingRow label="Temperature" description={`${settings.temperature}`}>
               <input
                 type="range"
@@ -2801,77 +3178,6 @@ export function SettingsPage() {
                 className="w-32 cursor-pointer accent-[var(--color-accent)]"
               />
             </SettingRow>
-          </Section>
-
-          {/* Audio devices */}
-          <Section title="Audio devices" device>
-            <SettingRow label="Microphone" description="Used for voice input and the wake word">
-              <select
-                value={inputDevice}
-                onChange={(e) => {
-                  setInputDevice(e.target.value);
-                  try { localStorage.setItem(INPUT_KEY, e.target.value); } catch { /* ignore */ }
-                }}
-                className="w-52 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-              >
-                <option value="">System default</option>
-                {audioInputs.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
-                ))}
-              </select>
-            </SettingRow>
-            <SettingRow label="Speakers" description="Used for spoken replies. Browsers without device choice use the system output.">
-              <select
-                value={outputDevice}
-                onChange={(e) => {
-                  setOutputDevice(e.target.value);
-                  try { localStorage.setItem(OUTPUT_KEY, e.target.value); } catch { /* ignore */ }
-                }}
-                className="w-52 px-3 py-1.5 rounded-lg text-xs outline-none cursor-pointer"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-              >
-                <option value="">System default</option>
-                {audioOutputs.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => void handleTestAudio()}
-                disabled={testingAudio}
-                className="ml-2 px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
-                style={{
-                  background: 'var(--color-bg-secondary)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text)',
-                  opacity: testingAudio ? 0.5 : 1,
-                }}
-              >
-                <Play size={12} />
-                {testingAudio ? '...' : 'Test'}
-              </button>
-            </SettingRow>
-            <div className="mt-2 px-1">
-              <button
-                type="button"
-                onClick={() => void handleRefreshAudioDevices()}
-                className="px-2 py-1 rounded text-xs cursor-pointer inline-flex items-center gap-1"
-                style={{
-                  background: 'var(--color-bg-secondary)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text)',
-                }}
-              >
-                <Mic size={12} />
-                Toon apparaatnamen
-              </button>
-            </div>
-            {audioError && (
-              <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                {audioError}
-              </div>
-            )}
           </Section>
 
           {/* Data */}

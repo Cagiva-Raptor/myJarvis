@@ -20,6 +20,7 @@ import {
   Database,
   Inbox,
   Globe,
+  Earth,
   Camera,
   LogOut,
 } from 'lucide-react';
@@ -74,6 +75,7 @@ export function Sidebar() {
     { path: '/mail', icon: Inbox, label: 'Inbox', permission: 'mail' },
     { path: '/browser', icon: Globe, label: 'Browser', permission: 'browser' },
     { path: '/cameras', icon: Camera, label: 'Cameras', permission: 'data_sources' },
+    { path: '/globe', icon: Earth, label: 'Globe', permission: 'data_sources' },
     { path: '/dashboard', icon: BarChart3, label: 'Dashboard', permission: 'dashboard' },
     { path: '/data-sources', icon: Database, label: 'Data Sources', permission: 'data_sources' },
     { path: '/agents', icon: Bot, label: 'Agents', permission: 'agents' },

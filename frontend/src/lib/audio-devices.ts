@@ -11,6 +11,7 @@ export interface AudioDevice {
 }
 
 export const INPUT_KEY = 'myjarvis-audio-input';
+export const INPUT_LABEL_KEY = 'myjarvis-audio-input-label';
 export const OUTPUT_KEY = 'myjarvis-audio-output';
 
 function stored(key: string): string {
@@ -23,6 +24,11 @@ function stored(key: string): string {
 
 export function preferredInputDevice(): string {
   return stored(INPUT_KEY);
+}
+
+/** Human-readable name of the chosen microphone (used by native capture). */
+export function preferredInputLabel(): string {
+  return stored(INPUT_LABEL_KEY);
 }
 
 export function preferredOutputDevice(): string {

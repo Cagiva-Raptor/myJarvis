@@ -16,7 +16,9 @@ import { XRayFooter } from './XRayFooter';
 import { SpeakMessageButton } from './SpeakMessageButton';
 import { TranslateMessageButton } from './TranslateMessageButton';
 import type { ChatMessage } from '../../types';
-import { stripThinkTags } from '../../lib/message-text';
+import { splitReasoning, stripThinkTags } from '../../lib/message-text';
+import { ReasoningBox } from './ReasoningBox';
+import { useAppStore } from '../../lib/store';
 import { HudFrame, HudWaveform } from '../HudChrome';
 
 interface Props {
@@ -105,7 +107,10 @@ export function CopyMessageButton({ content }: { content: string }) {
 export function MessageBubble({ message, isLive = false }: Props) {
   const isUser = message.role === 'user';
 
-  const cleanContent = useMemo(() => stripThinkTags(message.content), [message.content]);
+  const showReasoning = useAppStore((st) => st.settings.showReasoning ?? false);
+  const split = useMemo(() => splitReasoning(message.content), [message.content]);
+  const cleanContent = split.answer;
+  const reasoningText = showReasoning ? split.reasoning : '';
 
   // Build a ref→source lookup once per render. Memoized so the rehype plugin
   // identity stays stable until the source list actually changes.
@@ -204,7 +209,10 @@ export function MessageBubble({ message, isLive = false }: Props) {
       {message.audio?.url && <AudioPlayer src={message.audio.url} />}
 
       {/* Assistant message */}
-      {(cleanContent || isLive) && (
+      {reasoningText && <ReasoningBox text={reasoningText} live={isLive && split.thinking} />}
+
+      {/* While the model thinks there is no answer yet: no empty bubble, so nothing jumps. */}
+      {(cleanContent || (isLive && !split.thinking)) && (
         <>
           <div
             className="mb-1.5"

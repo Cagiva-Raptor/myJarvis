@@ -4,6 +4,10 @@ import { TraceDebugger } from '../components/Dashboard/TraceDebugger';
 import { RoutinesPanel } from '../components/Dashboard/RoutinesPanel';
 
 export function DashboardPage() {
+  return <DashboardContent />;
+}
+
+function DashboardContent() {
   const now = new Date();
   const stamp = now.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 

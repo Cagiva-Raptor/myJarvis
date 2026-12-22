@@ -23,6 +23,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
 import { initApiBase } from './lib/api';
 import { initAnalytics } from './lib/analytics';
+import { applyColorTheme } from './lib/appearance';
 import './index.css';
 
 function applyTheme() {
@@ -37,6 +38,9 @@ function applyTheme() {
       document.documentElement.classList.add('light');
       document.documentElement.classList.remove('dark');
     }
+    const dark = document.documentElement.classList.contains('dark') ||
+      (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+    applyColorTheme(settings.colorTheme || 'cyan', dark);
   } catch { /* use system default */ }
 }
 

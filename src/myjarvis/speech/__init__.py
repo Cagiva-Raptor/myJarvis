@@ -2,8 +2,8 @@
 
 import importlib
 
-# Optional STT backends — each registers itself via @SpeechRegistry.register()
-for _mod in ("parakeet_cpp", "faster_whisper", "whisper_cpp", "openai_whisper", "deepgram"):
+# Only Parakeet is supported for speech-to-text.
+for _mod in ("parakeet_cpp",):
     try:
         importlib.import_module(f".{_mod}", __name__)
     except ImportError:

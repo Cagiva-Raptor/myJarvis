@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { ApprovalBell } from './ApprovalBell';
+import { useDesktopEscStop } from '../lib/desktop-stop';
+import { applyVoiceHotkey, listenVoiceHotkey } from '../lib/voice-hotkey';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
 import { HudFrame } from './HudChrome';
@@ -8,17 +10,36 @@ import { GlobalJarvisRing } from './GlobalJarvisRing';
 import { HandControlOverlay } from './HandControlOverlay';
 import { FaceOverlay } from './FaceOverlay';
 import { HelpOverlay, type ShortcutAction } from './HelpOverlay';
+import { BACKGROUND_EVENT, loadDashboardBackground } from '../lib/appearance';
 import { InputArea } from './Chat/InputArea';
 import { useAppStore } from '../lib/store';
 import { checkHealth } from '../lib/api';
 
 export function Layout() {
+  useDesktopEscStop();
+  const voiceHotkey = useAppStore((s) => s.settings.voiceHotkey ?? 'ctrl+space');
+  useEffect(() => { void applyVoiceHotkey(voiceHotkey); }, [voiceHotkey]);
+  useEffect(() => listenVoiceHotkey((state) => {
+    window.dispatchEvent(new CustomEvent('myjarvis-voice-hotkey', { detail: state }));
+  }), []);
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const sidebarOverlay = useAppStore((s) => s.settings.sidebarOverlay ?? false);
   const sidebarCloseOnSelect = useAppStore((s) => s.settings.sidebarCloseOnSelect ?? false);
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
   const location = useLocation();
   const backgroundBeam = useAppStore((s) => s.settings.backgroundBeam ?? true);
+  const bgOpacity = useAppStore((s) => s.settings.dashboardBackgroundOpacity ?? 0.35);
+  const [background, setBackground] = useState(loadDashboardBackground);
+  useEffect(() => {
+    const refresh = () => {
+      const next = loadDashboardBackground();
+      setBackground(next);
+      document.documentElement.classList.toggle('has-custom-bg', Boolean(next));
+    };
+    refresh();
+    window.addEventListener(BACKGROUND_EVENT, refresh);
+    return () => window.removeEventListener(BACKGROUND_EVENT, refresh);
+  }, []);
   // Webcam hand control is opt-in. The overlay owns the camera and stops it
   // again the moment the user switches the setting off.
   const handControl = useAppStore((s) => s.settings.handControl ?? false);
@@ -137,6 +158,13 @@ export function Layout() {
   return (
     <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
       <div className="hud-backdrop" aria-hidden="true" />
+      {background && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none bg-cover bg-center"
+          style={{ backgroundImage: `url(${background})`, opacity: bgOpacity, zIndex: 0 }}
+        />
+      )}
       {/* The drifting beam is the expensive part; the static scanline texture
           stays when the user turns it off in Settings. */}
       <div

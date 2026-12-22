@@ -104,6 +104,7 @@ export function CommandPalette() {
   const selectedModel = useAppStore((s) => s.selectedModel);
   const setSelectedModel = useAppStore((s) => s.setSelectedModel);
   const setModels = useAppStore((s) => s.setModels);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
 
   const installedIds = new Set(models.map((m) => m.id));
@@ -151,6 +152,7 @@ export function CommandPalette() {
   const handleSelect = async (modelId: string, owner?: string) => {
     const previousModel = selectedModel;
     setSelectedModel(modelId);
+    updateSettings({ defaultModel: modelId });
     setCommandPaletteOpen(false);
 
     if (modelId !== previousModel) {
@@ -187,6 +189,7 @@ export function CommandPalette() {
       });
       await refreshModels();
       setSelectedModel(modelId);
+      updateSettings({ defaultModel: modelId });
     } catch (e: any) {
       setPullError(e.message || 'Download failed');
       useAppStore.getState().addLogEntry({

@@ -1200,10 +1200,10 @@ export function GlobalJarvisRing() {
     window.dispatchEvent(new CustomEvent('myjarvis-mic-toggle'));
     window.clearTimeout(hintTimer.current);
     hintTimer.current = window.setTimeout(() => {
-      if (speechStateRef.current !== 'recording') {
+      if (speechStateRef.current === 'idle') {
         showHint('Voice did not start. Check Settings → Speech.');
       }
-    }, 1500);
+    }, 6000);
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
@@ -1377,6 +1377,7 @@ export function GlobalJarvisRing() {
       >
         <JarvisRing
           size={size}
+          transparent
           state={ringState}
           showStatus={false}
           recording={speechState === 'recording'}

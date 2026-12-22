@@ -14,12 +14,14 @@ import { ServerInfoPage } from './pages/ServerInfoPage';
 import { MailPage } from './pages/MailPage';
 import { BrowserPage } from './pages/BrowserPage';
 import { CamerasPage } from './pages/CamerasPage';
+import GlobePage from './pages/GlobePage';
 import { LoginPage } from './pages/LoginPage';
 import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
 import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
+import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { TabBrainIcon } from './components/TabBrainIcon';
 import { track, hashId } from './lib/analytics';
@@ -125,6 +127,22 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
     };
   }, [syncServerPreferences]);
+
+  // Global keyboard shortcut (Ctrl+Space) to start voice recording, even when
+  // the app is minimized. Only active in the Tauri desktop app.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const shortcut = 'CommandOrControl+Space';
+    const handler = () => {
+      window.dispatchEvent(new CustomEvent('myjarvis-start-recording'));
+    };
+    register(shortcut, (event) => {
+      if (event.state === 'Pressed') handler();
+    }).catch((err) => console.error('Failed to register global shortcut:', err));
+    return () => {
+      unregister(shortcut).catch(() => {});
+    };
+  }, []);
 
   // Fetch models on mount
   useEffect(() => {
@@ -267,6 +285,7 @@ export default function App() {
           <Route path="mail" element={<MailPage />} />
         <Route path="browser" element={<BrowserPage />} />
         <Route path="cameras" element={<CamerasPage />} />
+        <Route path="globe" element={<GlobePage />} />
         </Route>
       </Routes>
       <Toaster position="bottom-right" />

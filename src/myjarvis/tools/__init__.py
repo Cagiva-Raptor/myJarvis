@@ -94,6 +94,7 @@ except ImportError:
     pass
 try:
     import myjarvis.tools.show_3d  # noqa: F401
+    import myjarvis.tools.desktop_safe  # noqa: F401
 except ImportError:
     pass
 try:

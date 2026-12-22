@@ -179,6 +179,12 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 interface Settings {
   theme: ThemeMode;
+  /** Accent color theme id (see lib/appearance.ts). */
+  colorTheme: string;
+  /** Opacity of the dashboard background image layer, 0.1 to 1. */
+  dashboardBackgroundOpacity: number;
+  /** Show the model's reasoning above the answer (default off). */
+  showReasoning: boolean;
   apiUrl: string;
   // Local server API key (MYJARVIS_API_KEY). Sent as a Bearer token on
   // /v1 + /api requests so a key-protected `jarvis serve` doesn't 401 the
@@ -208,6 +214,10 @@ interface Settings {
   defaultChatLanguage: 'auto' | LanguageCode;
   /** Automatically stop recording and send when the user stops speaking. */
   voiceAutoSend: boolean;
+  /** Open mike: continuously listen and auto-send (requires voiceAutoSend). */
+  openMikeEnabled: boolean;
+  /** Global push-to-talk shortcut, e.g. ctrl+space. Hold to record, release to send. */
+  voiceHotkey: string;
   /** Adds a system instruction so replies match the question's language. */
   replyInInputLanguage: boolean;
   /** Show Google Drive as a data source (default off). */
@@ -261,6 +271,9 @@ interface Settings {
 function loadSettings(): Settings {
   const defaults: Settings = {
     theme: 'system',
+    colorTheme: 'cyan',
+    dashboardBackgroundOpacity: 0.35,
+    showReasoning: false,
     apiUrl: '',
     apiKey: '',
     fontSize: 'default',
@@ -279,6 +292,8 @@ function loadSettings(): Settings {
     speechLanguage: 'auto',
     defaultChatLanguage: 'auto',
     voiceAutoSend: false,
+    openMikeEnabled: false,
+    voiceHotkey: 'ctrl+space',
     replyInInputLanguage: true,
     googleDriveEnabled: false,
     handControl: false,
@@ -819,10 +834,23 @@ export const useAppStore = create<AppState>((set, get) => {
         // embedder and every chat failed with HTTP 400 "does not support
         // chat". Prefer a real chat model for selection / fallback.
         const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
+        // The server's model order can change (e.g. when a cloud engine is
+        // briefly unreachable). Keep the user's last model instead of
+        // silently jumping to whichever model happens to be first.
+        const recentConversation =
+          (state.activeId
+            ? state.conversations.find((c) => c.id === state.activeId)
+            : state.conversations[0]) || state.conversations[0];
+        const recentModel =
+          recentConversation?.model &&
+          chatModels.some((m) => m.id === recentConversation.model)
+            ? recentConversation.model
+            : '';
         const preferred =
           (state.settings.defaultModel &&
             chatModels.some((m) => m.id === state.settings.defaultModel) &&
             state.settings.defaultModel) ||
+          recentModel ||
           chatModels[0]?.id ||
           models.find((m) => !isEmbedOnlyModel(m.id))?.id ||
           '';

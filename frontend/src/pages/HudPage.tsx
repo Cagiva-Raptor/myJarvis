@@ -181,7 +181,7 @@ export default function HudPage() {
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'radial-gradient(circle at 50% 50%, rgba(0,200,255,0.18) 0%, rgba(0,0,0,0) 60%)',
+        background: 'transparent',
         overflow: 'hidden',
         display: 'flex',
         alignItems: 'center',
@@ -220,7 +220,7 @@ export default function HudPage() {
           height: 20,
           cursor: 'grab',
           zIndex: 70,
-          background: 'rgba(255,255,255,0.04)',
+          background: 'transparent',
         }}
       />
       <GlobalJarvisRing />

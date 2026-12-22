@@ -21,7 +21,15 @@ import threading
 from typing import Any, List, Optional
 
 from myjarvis.core.events import Event, EventBus, EventType
+from myjarvis.memory.entities import EntityExtractor, link_facts_to_entities
 from myjarvis.memory.extractor import FactExtractor
+from myjarvis.memory.hindsight_store import (
+    LocalDirectiveStore,
+    LocalEntityStore,
+    LocalMentalModelStore,
+    LocalObservationStore,
+)
+from myjarvis.memory.observations import ObservationGenerator, consolidate_observations
 from myjarvis.memory.store import (
     TRUST_AUTO,
     TRUST_UNTRUSTED,
@@ -29,6 +37,7 @@ from myjarvis.memory.store import (
     FactStore,
     create_fact_store,
 )
+from myjarvis.memory.types import Entity, Observation
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +56,28 @@ class MemoryService:
         store: FactStore,
         extractor: FactExtractor,
         *,
+        engine: Any = None,
+        model: str = "",
+        entity_store: Any = None,
+        observation_store: Any = None,
+        mental_model_store: Any = None,
+        directive_store: Any = None,
         event_bus: EventBus | None = None,
         scanner: Any = None,
+        mempalace: Any = None,
         max_queue: int = 256,
     ) -> None:
         self._store = store
         self._extractor = extractor
+        self._mempalace = mempalace
+        self._engine = engine
+        self._model = model
+        self._entity_store = entity_store or LocalEntityStore()
+        self._observation_store = observation_store or LocalObservationStore()
+        self._mental_model_store = mental_model_store or LocalMentalModelStore()
+        self._directive_store = directive_store or LocalDirectiveStore()
+        self._entity_extractor = EntityExtractor(engine, model) if engine else None
+        self._observation_generator = ObservationGenerator(engine, model) if engine else None
         self._event_bus = event_bus
         self._scanner = scanner
         self._subscribed = False
@@ -218,6 +243,15 @@ class MemoryService:
             # from "nothing to extract" in the logs.
             logger.info("Memory extraction skipped: injection detected in exchange")
             return
+        # MemPalace: file the exchange verbatim before fact extraction, so it
+        # is kept even when the extractor finds nothing.
+        if self._mempalace is not None:
+            try:
+                self._mempalace.add_exchange(user_text, assistant_text)
+            except Exception:
+                logger.debug("MemPalace store failed", exc_info=True)
+        if self._extractor is None:
+            return
         facts = self._extractor.extract(user_text, assistant_text)
         if not facts:
             return
@@ -242,6 +276,29 @@ class MemoryService:
         if stored:
             logger.debug("Memory service stored %d new fact(s)", stored)
 
+        # Hindsight-inspired: extract entities and link to facts
+        if self._entity_extractor and clean:
+            try:
+                all_facts_text = " ".join(clean)
+                entities = self._entity_extractor.extract(all_facts_text)
+                if entities:
+                    link_facts_to_entities(clean, entities, self._entity_store)
+                    logger.debug("Memory: linked %d entities", len(entities))
+            except Exception:
+                logger.debug("Entity extraction failed", exc_info=True)
+
+        # Hindsight-inspired: generate observations from all recallable facts
+        if self._observation_generator and clean:
+            try:
+                all_facts = [f.text for f in self._store.list() if f.trusted_for_recall]
+                if all_facts:
+                    from myjarvis.memory.observations import consolidate_observations
+
+                    consolidate_observations(all_facts, self._observation_store, self._observation_generator)
+                    logger.debug("Memory: generated observations")
+            except Exception:
+                logger.debug("Observation generation failed", exc_info=True)
+
     # -- store passthroughs -------------------------------------------------
 
     def list_facts(self) -> List[Fact]:
@@ -252,6 +309,59 @@ class MemoryService:
 
     def fact_count(self) -> int:
         return self._store.count()
+
+    # -- MemPalace passthroughs ---------------------------------------------
+
+    def add_memory(self, user_text: str, assistant_text: str = "") -> bool:
+        """File an exchange verbatim into MemPalace (when enabled)."""
+        if self._mempalace is None:
+            return False
+        return bool(self._mempalace.add_exchange(user_text, assistant_text))
+
+    def search_memories(self, query: str, top_k: int = 5) -> list:
+        """Return verbatim MemPalace memories relevant to *query*."""
+        if self._mempalace is None:
+            return []
+        return self._mempalace.search(query, top_k=top_k)
+
+    # -- Hindsight-inspired passthroughs ------------------------------------
+
+    def list_entities(self) -> list:
+        return self._entity_store.list_all()
+
+    def list_observations(self) -> list:
+        return self._observation_store.list_all()
+
+    def list_mental_models(self) -> list:
+        return self._mental_model_store.list_all()
+
+    def list_directives(self) -> list:
+        return self._directive_store.list_all()
+
+    def add_directive(self, text: str, tags: list | None = None) -> Any:
+        from myjarvis.memory.types import Directive
+
+        d = Directive(id="", text=text, tags=tags or [], active=True)
+        return self._directive_store.add(d)
+
+    def get_active_directives(self, tags: list | None = None) -> list:
+        return self._directive_store.get_active(tags)
+
+    def reflect(self, query: str) -> str:
+        """Reason over memory to answer a question."""
+        if self._engine is None or not self._model:
+            return ""
+        from myjarvis.memory.reflect import Reflector
+        from myjarvis.memory.retrieval import FourWayRetriever
+
+        facts = [f for f in self._store.list() if f.trusted_for_recall]
+        observations = self._observation_store.list_all()
+        mental_models = self._mental_model_store.list_all()
+        directives = self._directive_store.get_active()
+        entities = self._entity_store.list_all()
+        retriever = FourWayRetriever(facts, entities, observations)
+        reflector = Reflector(self._engine, self._model)
+        return reflector.reflect(query, facts, observations, mental_models, directives, retriever=retriever)
 
 
 def build_memory_service(
@@ -275,22 +385,38 @@ def build_memory_service(
     mem = getattr(config, "memory", None)
     if mem is None or not getattr(mem, "enabled", False):
         return None
-    if engine is None:
-        return None
 
-    model = getattr(mem, "extraction_model", "") or default_model
-    if not model:
-        logger.debug("Memory service disabled: no extraction model available")
-        return None
+    mempalace = None
+    if getattr(mem, "mempalace_enabled", False):
+        from myjarvis.memory.mempalace_store import MemPalaceMemory
+
+        mempalace = MemPalaceMemory(
+            palace_path=getattr(mem, "mempalace_palace_path", ""),
+            wing=getattr(mem, "mempalace_wing", "jarvis"),
+            embedding_model=getattr(mem, "mempalace_embedding_model", ""),
+        )
 
     store = create_fact_store(
         getattr(mem, "backend", "local"),
         path=getattr(mem, "facts_path", None),
         max_facts=getattr(mem, "max_facts", 1000),
     )
-    extractor = FactExtractor(engine, model)
+
+    model = getattr(mem, "extraction_model", "") or default_model
+    extractor = None
+    if engine is not None and model:
+        extractor = FactExtractor(engine, model)
+    elif mempalace is None:
+        logger.debug("Memory service disabled: no extraction model available")
+        return None
     return MemoryService(
-        store, extractor, event_bus=event_bus, scanner=_build_scanner()
+        store,
+        extractor,
+        engine=engine,
+        model=model,
+        event_bus=event_bus,
+        scanner=_build_scanner(),
+        mempalace=mempalace,
     )
 
 

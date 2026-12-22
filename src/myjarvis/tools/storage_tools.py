@@ -186,14 +186,6 @@ class MemorySearchTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        if self._backend is None:
-            self._backend = default_memory_backend()
-        if self._backend is None:
-            return ToolResult(
-                tool_name="memory_search",
-                content="No memory backend configured.",
-                success=False,
-            )
         query = params.get("query", "")
         if not query:
             return ToolResult(
@@ -203,28 +195,41 @@ class MemorySearchTool(BaseTool):
             )
         try:
             top_k = int(params.get("top_k", 5))
-            results = self._backend.retrieve(query, top_k=top_k)
-            if not results:
-                return ToolResult(
-                    tool_name="memory_search",
-                    content="No results found.",
-                    success=True,
-                )
-            lines = []
-            for i, r in enumerate(results, 1):
-                source = f" (source: {r.source})" if r.source else ""
-                lines.append(f"{i}. [{r.score:.2f}]{source} {r.content}")
+        except (TypeError, ValueError):
+            top_k = 5
+        lines: list[str] = []
+        if self._backend is None:
+            self._backend = default_memory_backend()
+        if self._backend is not None:
+            try:
+                results = self._backend.retrieve(query, top_k=top_k)
+                for i, r in enumerate(results, 1):
+                    source = f" (source: {r.source})" if r.source else ""
+                    lines.append(f"{i}. [{r.score:.2f}]{source} {r.content}")
+            except Exception as exc:
+                lines.append(f"Search error: {exc}")
+        # MemPalace: verbatim conversation memories, when enabled.
+        try:
+            from myjarvis.memory.mempalace_store import search_mempalace_default
+
+            for hit in search_mempalace_default(query, top_k=top_k):
+                similarity = float(hit.get("similarity", 0.0) or 0.0)
+                text = str(hit.get("text", "")).strip()
+                if text:
+                    lines.append(f"[MemPalace {similarity:.2f}] {text}")
+        except Exception:
+            pass
+        if not lines:
             return ToolResult(
                 tool_name="memory_search",
-                content="\n".join(lines),
+                content="No results found.",
                 success=True,
             )
-        except Exception as exc:
-            return ToolResult(
-                tool_name="memory_search",
-                content=f"Search error: {exc}",
-                success=False,
-            )
+        return ToolResult(
+            tool_name="memory_search",
+            content="\n".join(lines),
+            success=True,
+        )
 
 
 @ToolRegistry.register("memory_index")

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -61,11 +63,84 @@ def _is_rate_limit(exc: Exception) -> bool:
     return "429" in text or "rate limit" in text or "too many requests" in text
 
 
+def _github_get(url: str, timeout: int = 15) -> Any:
+    """Fetch a public GitHub API URL without a token."""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "myJarvis-repo-watch",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 - https
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _github_updates(prompt: str, days: int = 4) -> str:
+    """Summarise recent commits and releases for the repos linked in *prompt*."""
+    repos: List[str] = []
+    for match in re.finditer(r"https://github\.com/([\w.-]+)/([\w.-]+)", prompt):
+        repo = f"{match.group(1)}/{match.group(2).rstrip('.')}"
+        if repo not in repos:
+            repos.append(repo)
+    if not repos:
+        return "Geen repo's gevonden in de opdracht."
+
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines: List[str] = []
+    for repo in repos:
+        lines.append(f"## {repo}")
+        found = 0
+        try:
+            releases = _github_get(
+                f"https://api.github.com/repos/{repo}/releases?per_page=5"
+            )
+            for rel in releases if isinstance(releases, list) else []:
+                published = str(rel.get("published_at") or "")
+                if published and published >= since_iso:
+                    title = str(rel.get("name") or rel.get("tag_name") or "").strip()
+                    lines.append(f"- release {published[:10]}: {title[:140]}")
+                    found += 1
+        except Exception as exc:  # noqa: BLE001 - keep checking other repos
+            lines.append(f"- releases ophalen mislukt: {exc}")
+        try:
+            commits = _github_get(
+                f"https://api.github.com/repos/{repo}/commits"
+                f"?per_page=10&since={urllib.parse.quote(since_iso)}"
+            )
+            for item in commits if isinstance(commits, list) else []:
+                commit = item.get("commit") or {}
+                message = str(commit.get("message") or "").splitlines()
+                title = message[0].strip() if message else ""
+                date = str((commit.get("committer") or {}).get("date") or "")
+                if title:
+                    lines.append(f"- commit {date[:10]}: {title[:140]}")
+                    found += 1
+        except Exception as exc:  # noqa: BLE001 - keep checking other repos
+            lines.append(f"- commits ophalen mislukt: {exc}")
+        if found == 0:
+            lines.append(f"- Geen nieuwe commits of releases in de laatste {days} dagen.")
+    return "\n".join(lines)
+
+
+def _expand_prompt(prompt: str) -> str:
+    """Fill the ``{{github_updates}}`` placeholder from the public GitHub API."""
+    if "{{github_updates}}" not in prompt:
+        return prompt
+    try:
+        return prompt.replace("{{github_updates}}", _github_updates(prompt))
+    except Exception as exc:  # noqa: BLE001 - a failed fetch never kills the batch
+        logger.warning("GitHub update fetch failed: %s", exc)
+        return prompt.replace("{{github_updates}}", f"Ophalen mislukt: {exc}")
+
+
 def _ask_model(prompt: str, port: int, model: str, timeout: int) -> str:
     body = json.dumps(
         {
             "model": model,
             "stream": False,
+            "memory_context": False,
             "messages": [{"role": "user", "content": prompt}],
         }
     ).encode("utf-8")
@@ -105,6 +180,7 @@ def ask_local_server(
     On a rate-limit error (HTTP 429) the remaining models are tried in order,
     so a scheduled batch is not lost when the main chat model is throttled.
     """
+    prompt = _expand_prompt(prompt)
     models: List[str] = []
     for name in (model, *fallbacks):
         name = (name or "").strip()

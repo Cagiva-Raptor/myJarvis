@@ -8,7 +8,9 @@ event ideas in Freefall ``act/quartz.py`` (MIT).
 from __future__ import annotations
 
 import ctypes
+import glob
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -181,21 +183,123 @@ def activate_app(app: str) -> None:
     subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
 
 
+import json as _json
+
+_APP_ALIASES_PATH = os.path.join(
+    os.path.expanduser("~"), ".myjarvis", "app_aliases.json"
+)
+
+
+def _load_app_aliases() -> dict:
+    try:
+        with open(_APP_ALIASES_PATH, "r", encoding="utf-8") as f:
+            return _json.load(f)
+    except (FileNotFoundError, _json.JSONDecodeError):
+        return {}
+
+
+def _save_app_aliases(aliases: dict) -> None:
+    os.makedirs(os.path.dirname(_APP_ALIASES_PATH), exist_ok=True)
+    with open(_APP_ALIASES_PATH, "w", encoding="utf-8") as f:
+        _json.dump(aliases, f, indent=2, ensure_ascii=False)
+
+
+def _resolve_app_bundle_id(name: str) -> str | None:
+    """Find the bundle id for an app by scanning /Applications."""
+    clean = "".join(ch for ch in name if (ch.isprintable() and not ch.isspace()) or ch == " ").strip()
+    for app_path in glob.glob("/Applications/*.app"):
+        plist = os.path.join(app_path, "Contents", "Info.plist")
+        if not os.path.isfile(plist):
+            continue
+        try:
+            with open(plist, "rb") as f:
+                info = plistlib.load(f)
+        except Exception:
+            continue
+        app_name = info.get("CFBundleName") or info.get("CFBundleDisplayName") or ""
+        app_name = "".join(ch for ch in app_name if ch.isprintable()).strip()
+        if app_name.lower() == clean.lower():
+            return info.get("CFBundleIdentifier")
+    return None
+
+
 def open_target(target: str) -> None:
-    """Open an app by name or a URL/folder path."""
+    """Open an app by name or a URL/folder path.
+
+    Remembers the working open-method (bundle id) per app name in
+    ``~/.myjarvis/app_aliases.json`` so the next open is instant and
+    immune to odd display names (e.g. a leading LRM character).
+    """
     target = target.strip()
     if not target:
         raise ValueError("open target is empty")
     low = target.lower()
     if low.startswith(("http://", "https://", "mailto:")):
         cmd = ["open", target]
-    elif os.path.isdir(os.path.expanduser(target)):
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or "open failed").strip())
+        return
+    if os.path.isdir(os.path.expanduser(target)):
         cmd = ["open", os.path.expanduser(target)]
-    else:
-        cmd = ["open", "-a", target]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or "open failed").strip())
+        return
+
+    clean = "".join(ch for ch in target if (ch.isprintable() and not ch.isspace()) or ch == " ").strip()
+    aliases = _load_app_aliases()
+
+    # 1. Use remembered bundle id if we have one.
+    remembered = aliases.get(clean.lower())
+    if isinstance(remembered, str) and remembered:
+        r = subprocess.run(["open", "-b", remembered], capture_output=True, text=True, timeout=15)
+        if r.returncode == 0:
+            return
+
+    # 2. Look up bundle id by scanning /Applications (robust against odd
+    #    display names). Remember it so future opens skip the scan.
+    bundle_id = _resolve_app_bundle_id(clean)
+    if bundle_id:
+        if clean.lower() not in aliases:
+            aliases[clean.lower()] = bundle_id
+            _save_app_aliases(aliases)
+        r = subprocess.run(["open", "-b", bundle_id], capture_output=True, text=True, timeout=15)
+        if r.returncode == 0:
+            return
+
+    # 3. Try by name (works for most apps).
+    r = subprocess.run(["open", "-a", clean], capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+        return
+
+    # 4. Last resort: open by path.
+    for app_path in glob.glob("/Applications/*.app"):
+        plist = os.path.join(app_path, "Contents", "Info.plist")
+        if not os.path.isfile(plist):
+            continue
+        try:
+            with open(plist, "rb") as f:
+                info = plistlib.load(f)
+        except Exception:
+            continue
+        app_name = info.get("CFBundleName") or info.get("CFBundleDisplayName") or ""
+        app_name = "".join(ch for ch in app_name if ch.isprintable()).strip()
+        if app_name.lower() == clean.lower():
+            r = subprocess.run(["open", app_path], capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                bundle_id = info.get("CFBundleIdentifier")
+                if bundle_id:
+                    aliases[clean.lower()] = bundle_id
+                    _save_app_aliases(aliases)
+                return
+
+    # 5. Final fallback: treat as path/URL.
+    r = subprocess.run(["open", clean], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "open failed").strip())
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     if result.returncode != 0:
-        # Fall back to opening the name as a URL/app path (e.g. a domain).
         fallback = subprocess.run(["open", target], capture_output=True, text=True, timeout=15)
         if fallback.returncode != 0:
             raise RuntimeError((result.stderr or fallback.stderr or "open failed").strip())

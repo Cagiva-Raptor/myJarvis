@@ -6,7 +6,7 @@ import { JarvisProcessingPanel } from './JarvisProcessingPanel';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { startReplySpeech, type ReplySpeech } from '../../lib/tts-stream';
-import { stripThinkTags } from '../../lib/message-text';
+import { splitReasoning, stripThinkTags } from '../../lib/message-text';
 import { Sparkles, Database, MessageSquare, X } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
 import { conversationLanguage, type LanguageCode } from '../../lib/language';
@@ -531,7 +531,7 @@ export function ChatArea() {
               );
             })}
             {(() => {
-              if (!isCurrentChatStreaming || streamState.content !== '') return null;
+              if (!isCurrentChatStreaming || splitReasoning(streamState.content).answer !== '') return null;
               // For research messages the ResearchTimeline handles its own
               // pre-content loading state — suppress the generic dots.
               const last = messages[messages.length - 1];

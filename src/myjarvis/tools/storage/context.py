@@ -84,6 +84,7 @@ def build_context_message(
     results: List[RetrievalResult],
     facts: Sequence[Fact] = (),
     priming: str = "",
+    memories: Sequence[str] = (),
 ) -> Message:
     """Create a system message with formatted context."""
     # Defensive filtering here protects direct callers as well as the normal
@@ -100,6 +101,13 @@ def build_context_message(
             "The following durable facts were remembered from prior "
             "conversations. Use them when relevant to the user's request:\n\n"
             + fact_text
+        )
+    if memories:
+        memory_text = "\n\n".join(memories)
+        sections.append(
+            "Verbatim moments from earlier conversations were retrieved "
+            "from long-term memory. Use them when relevant to the user's "
+            "request:\n\n" + memory_text
         )
     if results:
         sections.append(
@@ -149,6 +157,7 @@ def inject_context(
     config: Optional[ContextConfig] = None,
     facts: Sequence[Fact] = (),
     priming: str = "",
+    memories: Sequence[str] = (),
 ) -> List[Message]:
     """Retrieve relevant context and prepend it to *messages*.
 
@@ -220,7 +229,19 @@ def inject_context(
         truncated.append(r)
         total_tokens += tokens
 
-    if not selected_facts and not truncated and not priming.strip():
+    # Verbatim MemPalace memories share the same budget as facts.
+    selected_memories: List[str] = []
+    for memory in memories:
+        text = str(memory or "").strip()
+        if not text:
+            continue
+        tokens = _count_tokens(text)
+        if total_tokens + tokens > cfg.max_context_tokens:
+            continue
+        selected_memories.append(text)
+        total_tokens += tokens
+
+    if not selected_facts and not truncated and not priming.strip() and not selected_memories:
         return messages
 
     # Publish event
@@ -232,12 +253,15 @@ def inject_context(
             "query": query,
             "num_results": len(truncated),
             "num_facts": len(selected_facts),
+            "num_memories": len(selected_memories),
             "total_tokens": total_tokens,
         },
     )
 
     # Build context message and prepend
-    ctx_msg = build_context_message(truncated, selected_facts, priming=priming)
+    ctx_msg = build_context_message(
+        truncated, selected_facts, priming=priming, memories=selected_memories
+    )
     return _merge_context_message(messages, ctx_msg)
 
 

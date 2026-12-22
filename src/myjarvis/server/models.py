@@ -32,6 +32,9 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int = 1024
     stream: bool = False
     tools: Optional[List[Dict[str, Any]]] = None
+    # None = use the server config; False = skip memory context injection
+    # (scheduled batches do not need personal memory in their prompt).
+    memory_context: Optional[bool] = None
 
 
 # ---------------------------------------------------------------------------

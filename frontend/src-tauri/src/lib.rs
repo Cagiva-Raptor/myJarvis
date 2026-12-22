@@ -1,3 +1,8 @@
+#[cfg(target_os = "macos")]
+mod hotkeys;
+#[cfg(target_os = "macos")]
+mod mic;
+
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -6,6 +11,59 @@ use tauri::Manager;
 use tauri::Emitter;
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
+
+/// Starts native microphone capture (macOS CoreAudio) for voice input.
+#[tauri::command]
+fn audio_start_recording(device_name: Option<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        mic::start(device_name)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Native microphone capture is only available on macOS".to_string())
+    }
+}
+
+/// Stops native capture and returns the recording as 16-bit mono WAV bytes.
+#[tauri::command]
+fn audio_stop_recording() -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mic::stop()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Native microphone capture is only available on macOS".to_string())
+    }
+}
+
+/// Current input level (RMS, 0..1) of the active native recording, used for
+/// silence detection (auto-send after silence).
+#[tauri::command]
+fn audio_level() -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        mic::level()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0.0
+    }
+}
+
+/// Native input device names (macOS CoreAudio), for the Settings picker.
+#[tauri::command]
+fn mic_list_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        mic::list_devices()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
 
 const OLLAMA_PORT: u16 = 11434;
 const JARVIS_PORT: u16 = 8000;
@@ -1792,6 +1850,18 @@ fn api_base() -> String {
 #[tauri::command]
 async fn get_setup_status(state: tauri::State<'_, SharedStatus>) -> Result<SetupStatus, String> {
     Ok(state.lock().await.clone())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn set_voice_hotkey(spec: String) -> Result<(), String> {
+    hotkeys::set_hotkey(&spec)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn set_voice_hotkey(_spec: String) -> Result<(), String> {
+    Ok(())
 }
 
 #[tauri::command]
@@ -3628,6 +3698,9 @@ pub fn run() {
                 }
             }
 
+            #[cfg(target_os = "macos")]
+            hotkeys::start(app.handle().clone());
+
             // Restore the main window's last position, size and maximized state.
             if let Some(window) = app.get_webview_window("main") {
                 restore_window_state(&window);
@@ -3660,6 +3733,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_setup_status,
             get_api_base,
+            set_voice_hotkey,
             start_backend,
             stop_backend,
             reset_inference_source,
@@ -3678,6 +3752,10 @@ pub fn run() {
             fetch_savings,
             submit_savings,
             transcribe_audio,
+            audio_start_recording,
+            audio_stop_recording,
+            audio_level,
+            mic_list_devices,
             speech_health,
             pull_ollama_model,
             delete_ollama_model,

@@ -82,6 +82,8 @@ interface JarvisRingProps {
   cpuPct?: number | null;
   memoryUsedBytes?: number | null;
   memoryTotalBytes?: number | null;
+  /** When true, the orb has no solid background circles (fully transparent). */
+  transparent?: boolean;
 }
 
 function formatGigabytes(bytes: number): string {
@@ -182,6 +184,7 @@ export function JarvisRing({
   cpuPct = null,
   memoryUsedBytes = null,
   memoryTotalBytes = null,
+  transparent = false,
 }: JarvisRingProps) {
   const active = state !== 'idle';
   // Lip-sync: the core grows with the loudness of the voice that is playing.
@@ -248,7 +251,7 @@ export function JarvisRing({
   return (
     <svg width={size} height={size} viewBox="0 0 200 200" className="jarvis-ring">
       {/* Achtergrondcirkel */}
-      <circle cx="100" cy="100" r="96" fill="var(--color-bg-secondary)" stroke={accent} strokeWidth="1" opacity={active ? 1 : 0.6} />
+      <circle cx="100" cy="100" r="96" fill={transparent ? 'none' : 'var(--color-bg-secondary)'} stroke={accent} strokeWidth="1" opacity={active ? 1 : 0.6} />
 
       {/* 60 maatstreepjes */}
       {ticks.map((i) => {
@@ -357,7 +360,7 @@ export function JarvisRing({
           </feMerge>
         </filter>
       </defs>
-      <circle cx="100" cy="100" r={36 * pulse} fill="var(--color-bg)" stroke={coreColor} strokeWidth="2" opacity="0.9" filter={recording ? 'url(#jarvis-gold-glow)' : undefined} />
+      <circle cx="100" cy="100" r={36 * pulse} fill={transparent ? 'none' : 'var(--color-bg)'} stroke={coreColor} strokeWidth="2" opacity="0.9" filter={recording ? 'url(#jarvis-gold-glow)' : undefined} />
       <g opacity={active ? 0.98 : 0.7} filter={recording ? 'url(#jarvis-gold-glow)' : undefined}>
         {lines.map((l, i) => (
           <g key={i}>

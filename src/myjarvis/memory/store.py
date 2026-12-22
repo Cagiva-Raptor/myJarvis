@@ -24,6 +24,7 @@ from typing import Any, Iterable, Iterator, List
 
 from myjarvis.core.paths import get_config_dir
 from myjarvis.core.registry import FactStoreRegistry
+from myjarvis.memory.types import Fact, Entity, Observation, MentalModel, Directive
 
 if sys.platform != "win32":
     import fcntl
@@ -124,25 +125,7 @@ def _cross_process_lock(lock_path: Path) -> Iterator[None]:
         f.close()
 
 
-@dataclass(slots=True)
-class Fact:
-    """A single durable memory entry."""
-
-    text: str
-    source: str = ""
-    created_at: float = 0.0
-    # Provenance tier: one of the TRUST_* constants above ("" for legacy rows).
-    trust: str = ""
-
-    @property
-    def trusted_for_recall(self) -> bool:
-        """Whether this fact may be placed in model-facing context.
-
-        Only ``untrusted`` — the tier the memory service assigns when the
-        injection scanner flags a fact's own text — is withheld. Unknown
-        future tiers fail closed rather than silently becoming prompt input.
-        """
-        return (self.trust or "").strip().lower() in _RECALLABLE_TIERS
+# Fact is imported from myjarvis.memory.types (Hindsight-inspired extension).
 
 
 class FactStore(ABC):
@@ -266,6 +249,8 @@ class LocalFactStore(FactStore):
                     source=str(obj.get("source", "")),
                     created_at=float(obj.get("created_at", 0.0) or 0.0),
                     trust=str(obj.get("trust", "")),
+                    entities=list(obj.get("entities", []) or []),
+                    observation_ids=list(obj.get("observation_ids", []) or []),
                 )
             )
         return facts

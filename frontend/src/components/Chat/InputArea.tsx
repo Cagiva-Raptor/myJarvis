@@ -5,6 +5,17 @@ import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
 import { fetchSavings, getBase, apiFetch } from '../../lib/api';
+
+let localityCache: Promise<boolean> | null = null;
+function isLocalClient(): Promise<boolean> {
+  if (!localityCache) {
+    localityCache = apiFetch('/v1/client/locality')
+      .then((r) => (r.ok ? r.json() : { local: false }))
+      .then((d: { local?: boolean }) => d.local === true)
+      .catch(() => false);
+  }
+  return localityCache;
+}
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
@@ -126,6 +137,16 @@ export function InputArea() {
   }, []);
   const [queuedCount, setQueuedCount] = useState<number>(() => queueSize());
   const [liveMode, setLiveMode] = useState<boolean>(false);
+  const [isLocal, setIsLocal] = useState<boolean>(false);
+  useEffect(() => {
+    let cancelled = false;
+    void isLocalClient().then((local) => {
+      if (!cancelled) setIsLocal(local);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [liveBusy, setLiveBusy] = useState<boolean>(false);
   const toggleLiveMode = useCallback(async () => {
     if (liveBusy) return;
@@ -898,6 +919,18 @@ export function InputArea() {
     sendMessage,
   ]);
 
+  // Push-to-talk (global shortcut) and the HUD both arrive as an event. Using the
+  // same handleMicClick as the button keeps them identical.
+  useEffect(() => {
+    const onHotkey = (e: Event) => {
+      const state = (e as CustomEvent<string>).detail;
+      if (state === 'down' && speechStateRef.current !== 'recording') void handleMicClick();
+      if (state === 'up' && speechStateRef.current === 'recording') void handleMicClick();
+    };
+    window.addEventListener('myjarvis-voice-hotkey', onHotkey);
+    return () => window.removeEventListener('myjarvis-voice-hotkey', onHotkey);
+  }, [handleMicClick]);
+
   // The global HUD ring acts like the audio button when its center is pressed.
   useEffect(() => {
     const handler = () => {
@@ -1222,6 +1255,7 @@ export function InputArea() {
                 audioLevel={speechAudioLevel ?? 0}
               />
             )}
+            {isLocal && (
             <button
               type="button"
               onClick={() => void toggleLiveMode()}
@@ -1239,6 +1273,7 @@ export function InputArea() {
             >
               <span style={{ fontSize: 10, fontFamily: 'var(--font-hud)' }}>LIVE*</span>
             </button>
+            )}
             {hasText && (
               <button
                 onClick={() => void sendMessage()}

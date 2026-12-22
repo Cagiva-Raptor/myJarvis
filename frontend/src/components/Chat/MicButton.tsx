@@ -8,6 +8,7 @@ interface MicButtonProps {
   onClick: () => void;
   disabled?: boolean;
   reason?: 'not-enabled' | 'no-backend' | 'streaming';
+  audioLevel?: number;
 }
 
 type Choice = 'auto' | LanguageCode;
@@ -22,7 +23,7 @@ const LANGUAGE_CHOICES: ReadonlyArray<{ code: Choice; label: string }> = [
 /** How long the button must be held before the language menu opens. */
 const LONG_PRESS_MS = 450;
 
-export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) {
+export function MicButton({ state, onClick, disabled, reason, audioLevel = 0 }: MicButtonProps) {
   const [showTooltip, setShowTooltip] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const speechLanguage = useAppStore((s) => s.settings.speechLanguage ?? 'auto');
@@ -148,11 +149,11 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
           height: 38,
           borderRadius: '50%',
           background: state === 'recording'
-            ? 'var(--color-error)'
+            ? `color-mix(in srgb, var(--color-error) ${Math.round(60 + audioLevel * 40)}%, var(--color-accent-subtle))`
             : 'var(--color-accent-subtle)',
           border: `1px solid ${
             state === 'recording'
-              ? 'var(--color-error)'
+              ? `color-mix(in srgb, var(--color-error) ${Math.round(60 + audioLevel * 40)}%, transparent)`
               : 'color-mix(in srgb, var(--color-accent) 45%, transparent)'
           }`,
           color: state === 'recording'
@@ -160,7 +161,9 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
             : isInactive
               ? 'var(--color-text-tertiary)'
               : 'var(--color-accent)',
-          boxShadow: state === 'recording' ? 'none' : '0 0 10px -3px var(--color-accent-glow)',
+          boxShadow: state === 'recording'
+            ? `0 0 ${Math.round(4 + audioLevel * 12)}px ${Math.round(audioLevel * 4)}px color-mix(in srgb, var(--color-error) ${Math.round(40 + audioLevel * 60)}%, transparent)`
+            : '0 0 10px -3px var(--color-accent-glow)',
           cursor: isInactive ? 'default' : 'pointer',
           opacity: isInactive ? 0.35 : 1,
           animation: state === 'recording' ? 'pulse 1.5s ease-in-out infinite' : 'none',

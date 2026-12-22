@@ -963,3 +963,8 @@
 
 .setting-row { border-bottom: 1px solid var(--color-border-subtle); }
 .setting-row:last-child { border-bottom: none; }
+
+/* With a custom background image, page roots stay transparent so it shows through. */
+html.has-custom-bg main > * {
+  background: transparent !important;
+}

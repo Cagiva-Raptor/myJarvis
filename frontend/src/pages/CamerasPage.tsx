@@ -849,7 +849,7 @@ export function CamerasPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  {cam.state === 'recording' ? (
+                  {(tile.kind === 'group' ? tile.cameras.some(c => c.state === 'recording') : cam.state === 'recording') ? (
                     <span
                       aria-label="Recording"
                       title="Recording"

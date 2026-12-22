@@ -8,7 +8,17 @@ and configured via the ``[memory]`` section of ``config.toml``.
 
 from __future__ import annotations
 
+from myjarvis.memory.entities import EntityExtractor
 from myjarvis.memory.extractor import FactExtractor
+from myjarvis.memory.hindsight_store import (
+    LocalDirectiveStore,
+    LocalEntityStore,
+    LocalMentalModelStore,
+    LocalObservationStore,
+)
+from myjarvis.memory.observations import ObservationGenerator
+from myjarvis.memory.reflect import Reflector
+from myjarvis.memory.retrieval import FourWayRetriever, rerank
 from myjarvis.memory.service import (
     MemoryService,
     build_memory_service,
@@ -20,6 +30,12 @@ from myjarvis.memory.store import (
     LocalFactStore,
     create_fact_store,
     load_configured_facts,
+)
+from myjarvis.memory.types import (
+    Directive,
+    Entity,
+    MentalModel,
+    Observation,
 )
 
 __all__ = [

@@ -54,6 +54,8 @@ export default defineConfig({
         // serving an old build after a deploy. Navigations now go to the network
         // first and fall back to the last cached shell when offline.
         globPatterns: ['**/*.{js,css,ico,png,svg}'],
+        // The Globe page is a large static app; load it from disk, not the cache.
+        globIgnores: ['globe/**'],
         // The main bundle is above the 2 MiB Workbox default, so precaching
         // failed the build. Keep it in the offline cache up to 4 MiB.
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,

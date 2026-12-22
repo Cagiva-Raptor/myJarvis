@@ -374,22 +374,22 @@ export function ServerInfoPage() {
             </span>
           </div>
           <div className="flex-1 overflow-y-auto min-h-0">
-            <table className="w-full text-[11px] font-mono border-collapse">
+            <table className="w-full table-fixed text-[11px] font-mono border-collapse">
               <thead className="sticky top-0" style={{ background: 'var(--color-surface)' }}>
                 <tr style={{ color: 'var(--color-text-tertiary)' }}>
                   {(
                     [
-                      { key: 'pid', label: 'PID', align: 'text-left', pad: 'px-3' },
-                      { key: 'user', label: 'USER', align: 'text-left', pad: 'px-2' },
-                      { key: 'cpu', label: 'CPU%', align: 'text-right', pad: 'px-2' },
-                      { key: 'mem', label: 'MEM%', align: 'text-right', pad: 'px-2' },
-                      { key: 'rss', label: 'RSS', align: 'text-right', pad: 'px-2' },
-                      { key: 'command', label: 'COMMAND', align: 'text-left', pad: 'px-2' },
+                      { key: 'pid', label: 'PID', align: 'text-left', pad: 'px-3', w: 'w-[64px]' },
+                      { key: 'user', label: 'USER', align: 'text-left', pad: 'px-2', w: 'w-[84px]' },
+                      { key: 'cpu', label: 'CPU % (machine)', align: 'text-right', pad: 'px-2', w: 'w-[150px]' },
+                      { key: 'mem', label: 'MEM%', align: 'text-right', pad: 'px-2', w: 'w-[150px]' },
+                      { key: 'rss', label: 'RSS', align: 'text-right', pad: 'px-2', w: 'w-[80px]' },
+                      { key: 'command', label: 'COMMAND', align: 'text-left', pad: 'px-2', w: '' },
                     ] as const
                   ).map((col) => {
                     const active = sortKey === col.key;
                     return (
-                      <th key={col.key} className={`${col.align} font-medium ${col.pad} py-1.5`}>
+                      <th key={col.key} className={`${col.align} ${col.w} font-medium ${col.pad} py-1.5`}>
                         <button
                           type="button"
                           onClick={() => toggleSort(col.key)}

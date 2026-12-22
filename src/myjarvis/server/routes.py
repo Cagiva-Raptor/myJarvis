@@ -33,6 +33,13 @@ from myjarvis.server.models import (
 router = APIRouter()
 
 
+@router.get("/v1/client/locality")
+async def client_locality(request: Request) -> dict:
+    from myjarvis.server.local_request import is_local_request
+
+    return {"local": is_local_request(request)}
+
+
 # One lock per agent instance. A chat request tracks tool calls by temporarily
 # wrapping the shared agent's ``executor.execute``; without the lock two
 # concurrent requests would overwrite each other's wrapper and each would see
@@ -197,6 +204,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     if (
         config is not None
         and config.agent.context_from_memory
+        and request_body.memory_context is not False
         and request_body.messages
     ):
         try:
@@ -204,6 +212,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
 
             memory_service = getattr(request.app.state, "memory_service", None)
             facts = memory_service.list_facts() if memory_service is not None else []
+            # MemPalace recall: verbatim moments from earlier conversations.
+            memories: list[str] = []
 
             # Extract query from the last user message. Skip memory context
             # injection when the message carries images (vision query) — the
@@ -224,6 +234,18 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 query_text = ""
 
             if query_text:
+                if memory_service is not None and hasattr(memory_service, "search_memories"):
+                    try:
+                        hits = memory_service.search_memories(
+                            query_text, top_k=config.memory.context_top_k
+                        )
+                        memories = [
+                            str(hit.get("text", "")).strip()
+                            for hit in hits
+                            if str(hit.get("text", "")).strip()
+                        ]
+                    except Exception:
+                        memories = []
                 messages = _to_messages(request_body.messages)
                 # Direct engine paths need the server identity folded into
                 # memory here so adapters receive one leading system message.
@@ -251,6 +273,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     config=ctx_cfg,
                     facts=facts,
                     priming=priming,
+                    memories=memories,
                 )
                 # Rebuild after identity/context merging so downstream engine
                 # adapters always receive exactly one system message.
@@ -2386,6 +2409,7 @@ def _collect_server_stats() -> dict:
     swap = psutil.swap_memory()
 
     processes: list[dict] = []
+    ncpu = psutil.cpu_count(logical=True) or 1
     try:
         out = subprocess.run(
             ["ps", "-Ao", "pid=,user=,%cpu=,%mem=,rss=,comm="],
@@ -2400,7 +2424,7 @@ def _collect_server_stats() -> dict:
                 continue
             try:
                 pid = int(parts[0])
-                cpu = float(parts[2])
+                cpu = float(parts[2]) / ncpu
                 mem = float(parts[3])
                 rss = int(parts[4]) * 1024
             except ValueError:
@@ -2431,7 +2455,7 @@ def _collect_server_stats() -> dict:
                     {
                         "pid": info["pid"],
                         "user": info.get("username") or "",
-                        "cpu_pct": round(float(info.get("cpu_percent") or 0), 1),
+                        "cpu_pct": round(float(info.get("cpu_percent") or 0) / ncpu, 1),
                         "mem_pct": round(float(info.get("memory_percent") or 0), 1),
                         "rss_bytes": rss,
                         "name": info.get("name") or "",
@@ -2493,7 +2517,7 @@ def _collect_process_detail(pid: int) -> dict:
             create_time = proc.create_time()
             nice = proc.nice()
             threads = proc.num_threads()
-            cpu_pct = proc.cpu_percent(interval=0.1)
+            cpu_pct = proc.cpu_percent(interval=0.1) / (psutil.cpu_count(logical=True) or 1)
             mem_pct = round(proc.memory_percent(), 1)
             mem_info = proc.memory_info()
             rss = int(getattr(mem_info, "rss", 0) or 0)

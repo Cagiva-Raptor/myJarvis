@@ -31,6 +31,10 @@ const VIEWS: Record<string, { path: string; reply: string }> = {
   databronnen: { path: '/data-sources', reply: 'Data sources geopend.' },
   camera: { path: '/cameras', reply: "Camera's geopend." },
   cameras: { path: '/cameras', reply: "Camera's geopend." },
+  globe: { path: '/globe', reply: 'Globe geopend.' },
+  wereldbol: { path: '/globe', reply: 'Globe geopend.' },
+  aarde: { path: '/globe', reply: 'Globe geopend.' },
+  earth: { path: '/globe', reply: 'Globe geopend.' },
 };
 
 const normalise = (text: string) =>
