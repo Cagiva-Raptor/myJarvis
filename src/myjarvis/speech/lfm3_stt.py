@@ -96,15 +96,21 @@ class LFM3SpeechBackend(SpeechBackend):
         path, seconds = _to_wav16k(audio, format)
         try:
             if seconds < _MIN_SECONDS:
-                return TranscriptionResult(text="", language=language or None, duration_seconds=seconds)
-            instruction = _INSTRUCTION.get((language or "").lower()[:2], _DEFAULT_INSTRUCTION)
+                return TranscriptionResult(
+                    text="", language=language or None, duration_seconds=seconds
+                )
+            instruction = _INSTRUCTION.get(
+                (language or "").lower()[:2], _DEFAULT_INSTRUCTION
+            )
             with self._lock:
                 model, processor = self._ensure_model()
                 messages = [
                     {"role": "system", "content": instruction},
                     {"role": "user", "content": ""},
                 ]
-                prompt = apply_chat_template(processor, self._config, messages, num_audios=1)
+                prompt = apply_chat_template(
+                    processor, self._config, messages, num_audios=1
+                )
                 result = generate(
                     model,
                     processor,

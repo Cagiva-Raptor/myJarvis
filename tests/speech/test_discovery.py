@@ -43,9 +43,7 @@ def test_auto_discovery_priority():
     """Auto mode tries backends in priority order."""
     from myjarvis.speech._discovery import DISCOVERY_ORDER
 
-    assert DISCOVERY_ORDER[0] == "faster-whisper"
-    assert "openai" in DISCOVERY_ORDER
-    assert "deepgram" in DISCOVERY_ORDER
+    assert DISCOVERY_ORDER == ["lfm3", "whisper", "parakeet"]
 
 
 def test_auto_discovery_skips_unhealthy_backend() -> None:
@@ -54,17 +52,17 @@ def test_auto_discovery_skips_unhealthy_backend() -> None:
 
     config = JarvisConfig()
     config.speech.backend = "auto"
-    unhealthy = MagicMock(backend_id="faster-whisper")
+    unhealthy = MagicMock(backend_id="lfm3")
     unhealthy.health.return_value = False
-    healthy = MagicMock(backend_id="openai")
+    healthy = MagicMock(backend_id="parakeet")
     healthy.health.return_value = True
 
     def _create(key, cfg):
-        if key == "faster-whisper":
+        if key == "lfm3":
             return unhealthy
-        if key == "whisper-cpp":
+        if key == "whisper":
             return None
-        if key == "openai":
+        if key == "parakeet":
             return healthy
         return None
 
@@ -76,9 +74,9 @@ def test_auto_discovery_skips_unhealthy_backend() -> None:
 
     assert result is healthy
     assert create.call_args_list == [
-        call("faster-whisper", config),
-        call("whisper-cpp", config),
-        call("openai", config),
+        call("lfm3", config),
+        call("whisper", config),
+        call("parakeet", config),
     ]
 
 

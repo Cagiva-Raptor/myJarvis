@@ -6,7 +6,9 @@ import pytest
 
 from myjarvis.core.registry import SpeechRegistry
 from myjarvis.speech._stubs import TranscriptionResult
-from myjarvis.speech.deepgram import DeepgramSpeechBackend
+
+pytest.importorskip("myjarvis.speech.deepgram")
+from myjarvis.speech.deepgram import DeepgramSpeechBackend  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

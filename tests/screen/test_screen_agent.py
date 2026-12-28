@@ -17,11 +17,9 @@ from myjarvis.screen.decisions import (
     HeuristicDecider,
     Question,
     StructuredDecider,
-    parse_answers,
 )
 from myjarvis.screen.instant import InstantError, match, plan
 from myjarvis.screen.safety import Mode, SafetyGate
-
 
 # ---------------------------------------------------------------------------
 # Instant commands
@@ -272,7 +270,14 @@ def test_agent_dry_run_and_instant(monkeypatch):
 
     class FakeCapture:
         def capture(self, force=False):
-            return Frame(jpeg=b"x", width=1000, height=800, ts=time.time(), changed=True, region=None)
+            return Frame(
+                jpeg=b"x",
+                width=1000,
+                height=800,
+                ts=time.time(),
+                changed=True,
+                region=None,
+            )
 
     agent = ScreenAgent(gate=SafetyGate(Mode.DRY_RUN), capture=FakeCapture())
     result = agent.run_lines(["click 10 10", "say hello"], log=False)
@@ -309,7 +314,14 @@ def test_agent_observe(monkeypatch):
 
     class FakeCapture:
         def capture(self, force=True):
-            return Frame(jpeg=b"abc", width=800, height=600, ts=1.0, changed=True, region=None)
+            return Frame(
+                jpeg=b"abc",
+                width=800,
+                height=600,
+                ts=1.0,
+                changed=True,
+                region=None,
+            )
 
     agent = ScreenAgent(gate=SafetyGate(Mode.DRIVE), capture=FakeCapture())
     data = agent.observe(include_image=True)
@@ -340,9 +352,16 @@ def test_macos_read_only_desktop():
 # ---------------------------------------------------------------------------
 
 def test_tool_and_route_registration():
-    import myjarvis.tools  # noqa: F401
+    import importlib
+
+    import myjarvis.tools.desktop_control
+    import myjarvis.tools.screen_agent
     from myjarvis.core.registry import ToolRegistry
     from myjarvis.server.screen_routes import router
+
+    # The per-test registry cleanup removes entries; reload re-registers them.
+    importlib.reload(myjarvis.tools.desktop_control)
+    importlib.reload(myjarvis.tools.screen_agent)
 
     assert "screen_agent" in ToolRegistry.keys()
     assert "desktop_control" in ToolRegistry.keys()

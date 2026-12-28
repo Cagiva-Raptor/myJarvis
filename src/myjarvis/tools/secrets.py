@@ -18,8 +18,6 @@ did not look like a secret statement.
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet
@@ -97,8 +95,16 @@ class SecretStoreTool(BaseTool):
             parameters={
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "Short name for the secret, e.g. 'wifi_password'."},
-                    "value": {"type": "string", "description": "The secret value to store."},
+                    "name": {
+                        "type": "string",
+                        "description": (
+                            "Short name for the secret, e.g. 'wifi_password'."
+                        ),
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "The secret value to store.",
+                    },
                 },
                 "required": ["name", "value"],
                 "additionalProperties": False,
@@ -110,15 +116,24 @@ class SecretStoreTool(BaseTool):
         name = str(params.get("name") or "").strip().lower().replace(" ", "_")
         value = str(params.get("value") or "")
         if not name or not value:
-            return ToolResult(tool_name="secret_store", content="Name and value are required.", success=False)
+            return ToolResult(
+                tool_name="secret_store",
+                content="Name and value are required.",
+                success=False,
+            )
         if name in _load_vault():
             return ToolResult(
                 tool_name="secret_store",
-                content=f"A secret named '{name}' already exists. Refusing to overwrite.",
+                content=(
+                    f"A secret named '{name}' already exists. "
+                    "Refusing to overwrite."
+                ),
                 success=False,
             )
         _vault_set(name, value)
-        return ToolResult(tool_name="secret_store", content=f"Stored secret '{name}'.", success=True)
+        return ToolResult(
+            tool_name="secret_store", content=f"Stored secret '{name}'.", success=True
+        )
 
 
 @ToolRegistry.register("secret_list")
@@ -129,16 +144,29 @@ class SecretListTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="secret_list",
-            description="List the names of secrets stored in the encrypted vault (never values).",
-            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            description=(
+                "List the names of secrets stored in the encrypted vault "
+                "(never values)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
             category="security",
         )
 
     def execute(self, **params: Any) -> ToolResult:
         names = _vault_list()
         if not names:
-            return ToolResult(tool_name="secret_list", content="No secrets stored.", success=True)
-        return ToolResult(tool_name="secret_list", content="Stored secrets: " + ", ".join(names), success=True)
+            return ToolResult(
+                tool_name="secret_list", content="No secrets stored.", success=True
+            )
+        return ToolResult(
+            tool_name="secret_list",
+            content="Stored secrets: " + ", ".join(names),
+            success=True,
+        )
 
 
 __all__ = ["SecretStoreTool", "SecretListTool"]

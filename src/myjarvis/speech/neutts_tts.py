@@ -42,8 +42,15 @@ _VOICES = {
 _VOICE_LANG = {voice: lang for lang, voices in _VOICES.items() for voice in voices}
 
 _LANG_NAMES = {
-    "en": "EN", "es": "ES", "fr": "FR", "de": "DE", "it": "IT",
-    "pt": "PT", "ja": "JA", "ko": "KO", "zh": "ZH",
+    "en": "EN",
+    "es": "ES",
+    "fr": "FR",
+    "de": "DE",
+    "it": "IT",
+    "pt": "PT",
+    "ja": "JA",
+    "ko": "KO",
+    "zh": "ZH",
 }
 
 
@@ -128,7 +135,9 @@ class NeuTTSBackend(TTSBackend):
         params = None
         duration = 0.0
         for chunk in _chunks(text):
-            result = self._post({"mode": "cpu", "voice": voice, "lang": lang, "text": chunk})
+            result = self._post(
+                {"mode": "cpu", "voice": voice, "lang": lang, "text": chunk}
+            )
             with wave.open(io.BytesIO(base64.b64decode(result["audio"])), "rb") as wav:
                 if params is None:
                     params = wav.getparams()
@@ -154,7 +163,10 @@ class NeuTTSBackend(TTSBackend):
         return [v for names in _VOICES.values() for v in names]
 
     def available_voice_names(self) -> dict:
-        return {v: f"{v.capitalize()} ({_LANG_NAMES[_VOICE_LANG[v]]})" for v in self.available_voices()}
+        return {
+            v: f"{v.capitalize()} ({_LANG_NAMES[_VOICE_LANG[v]]})"
+            for v in self.available_voices()
+        }
 
     def health(self) -> bool:
         try:

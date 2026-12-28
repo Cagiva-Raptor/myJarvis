@@ -438,8 +438,8 @@ class ToolExecutor:
                         return ToolResult(
                             tool_name=tool_call.name,
                             content=(
-                                f"NOT RUN. Tool '{tool_call.name}' needs the user's "
-                                "approval, but no approval record could be created "
+                                f"NOT RUN. Tool '{tool_call.name}' requires "
+                                "confirmation, but no approval record could be created "
                                 "(the approval queue is unavailable). Do not tell the "
                                 "user that an approval is waiting; tell them the "
                                 "approval could not be queued and to retry."
@@ -451,8 +451,9 @@ class ToolExecutor:
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
-                            f"NOT RUN. Tool '{tool_call.name}' needs the user's approval. "
-                            f"Approval {approval_id} is waiting in the approval list. "
+                            f"NOT RUN. Tool '{tool_call.name}' requires confirmation: "
+                            f"the user's approval is needed. Approval {approval_id} is "
+                            "waiting in the approval list. "
                             "Ask the user to approve it, and do not say the action "
                             "happened."
                         ),
@@ -625,7 +626,9 @@ class ToolExecutor:
 
         return get_store()
 
-    def _queue_confirmation(self, tool_name: str, params: Dict[str, Any]) -> Optional[str]:
+    def _queue_confirmation(
+        self, tool_name: str, params: Dict[str, Any]
+    ) -> Optional[str]:
         """Queue a tool call for the user's approval. Returns None when it failed."""
         try:
             from myjarvis.tools.approval_store import (

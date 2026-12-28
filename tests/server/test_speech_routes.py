@@ -50,7 +50,7 @@ def client(app_with_speech):
 def test_transcribe_endpoint(client, mock_speech_backend):
     response = client.post(
         "/v1/speech/transcribe",
-        files={"file": ("test.wav", b"fake audio data", "audio/wav")},
+        files={"file": ("test.wav", b"fake audio data" * 16, "audio/wav")},
     )
     assert response.status_code == 200
     data = response.json()
@@ -76,13 +76,13 @@ def test_transcribe_endpoint_offloads_backend_work(client, mock_speech_backend):
         mock_to_thread.return_value = expected
         response = client.post(
             "/v1/speech/transcribe",
-            files={"file": ("test.wav", b"fake audio data", "audio/wav")},
+            files={"file": ("test.wav", b"fake audio data" * 16, "audio/wav")},
         )
 
     assert response.status_code == 200
     mock_to_thread.assert_awaited_once()
     args, kwargs = mock_to_thread.await_args
-    assert args == (mock_speech_backend.transcribe, b"fake audio data")
+    assert args == (mock_speech_backend.transcribe, b"fake audio data" * 16)
     assert kwargs == {"format": "wav", "language": None}
     assert response.json()["text"] == "Offloaded"
 
@@ -92,7 +92,7 @@ def test_transcribe_endpoint_surfaces_backend_error(client, mock_speech_backend)
 
     response = client.post(
         "/v1/speech/transcribe",
-        files={"file": ("test.wav", b"fake audio data", "audio/wav")},
+        files={"file": ("test.wav", b"fake audio data" * 16, "audio/wav")},
     )
 
     assert response.status_code == 500

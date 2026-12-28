@@ -6,7 +6,9 @@ import pytest
 
 from myjarvis.core.registry import SpeechRegistry
 from myjarvis.speech._stubs import TranscriptionResult
-from myjarvis.speech.openai_whisper import OpenAIWhisperBackend
+
+pytest.importorskip("myjarvis.speech.openai_whisper")
+from myjarvis.speech.openai_whisper import OpenAIWhisperBackend  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

@@ -68,7 +68,10 @@ def browser_state() -> dict:
 def browser_navigate(body: NavigateRequest) -> dict:
     binary = _obscura_binary()
     if not binary:
-        return JSONResponse(status_code=501, content={"success": False, "error": "Obscura is niet geïnstalleerd"})
+        return JSONResponse(
+            status_code=501,
+            content={"success": False, "error": "Obscura is niet geïnstalleerd"},
+        )
     try:
         completed = subprocess.run(
             [binary, "fetch", body.url, "--quiet"],
@@ -78,40 +81,76 @@ def browser_navigate(body: NavigateRequest) -> dict:
             check=False,
         )
         if completed.returncode != 0:
-            error = (completed.stderr or completed.stdout or "Navigeren mislukt").strip()
-            return JSONResponse(status_code=502, content={"success": False, "error": error[:1000]})
+            error = (
+                completed.stderr or completed.stdout or "Navigeren mislukt"
+            ).strip()
+            return JSONResponse(
+                status_code=502,
+                content={"success": False, "error": error[:1000]},
+            )
         import re
         match = re.search(r"<title[^>]*>(.*?)</title>", completed.stdout, re.I | re.S)
         title = re.sub(r"\s+", " ", match.group(1)).strip() if match else None
-        return {"success": True, "content": completed.stdout[:2000], "metadata": {"url": body.url, "title": title, "engine": "obscura"}}
+        return {
+            "success": True,
+            "content": completed.stdout[:2000],
+            "metadata": {
+                "url": body.url,
+                "title": title,
+                "engine": "obscura",
+            },
+        }
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
+        return JSONResponse(
+            status_code=500, content={"success": False, "error": str(exc)}
+        )
 
 
 @router.post("/screenshot")
 def browser_screenshot(body: ScreenshotRequest) -> dict:
     binary = _obscura_binary()
     if not binary:
-        return JSONResponse(status_code=501, content={"success": False, "error": "Obscura is niet geïnstalleerd"})
+        return JSONResponse(
+            status_code=501,
+            content={"success": False, "error": "Obscura is niet geïnstalleerd"},
+        )
     try:
         suffix = ".png"
         fd, path = tempfile.mkstemp(prefix="jarvis-browser-", suffix=suffix)
         os.close(fd)
         try:
             completed = subprocess.run(
-                [binary, "fetch", body.url or "about:blank", "--screenshot", path, "--quiet"],
+                [
+                    binary,
+                    "fetch",
+                    body.url or "about:blank",
+                    "--screenshot",
+                    path,
+                    "--quiet",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=60,
                 check=False,
             )
             if completed.returncode != 0:
-                error = (completed.stderr or completed.stdout or "Screenshot mislukt").strip()
-                return JSONResponse(status_code=502, content={"success": False, "error": error[:1000]})
+                error = (
+                    completed.stderr or completed.stdout or "Screenshot mislukt"
+                ).strip()
+                return JSONResponse(
+                    status_code=502,
+                    content={"success": False, "error": error[:1000]},
+                )
             import base64
             data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
-            return {"success": True, "metadata": {"screenshot_base64": data, "engine": "obscura"}, "content": "Screenshot gemaakt"}
+            return {
+                "success": True,
+                "metadata": {"screenshot_base64": data, "engine": "obscura"},
+                "content": "Screenshot gemaakt",
+            }
         finally:
             Path(path).unlink(missing_ok=True)
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
+        return JSONResponse(
+            status_code=500, content={"success": False, "error": str(exc)}
+        )

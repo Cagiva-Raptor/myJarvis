@@ -1078,7 +1078,12 @@ async def transcribe_speech(request: Request):
         )
     except Exception as exc:
         msg = str(exc).lower()
-        if "invalid data" in msg or "could not decode" in msg or "ebml" in msg or "error opening input" in msg:
+        if (
+            "invalid data" in msg
+            or "could not decode" in msg
+            or "ebml" in msg
+            or "error opening input" in msg
+        ):
             logger.warning("Speech transcription rejected undecodable audio: %s", exc)
             raise HTTPException(
                 status_code=400,
@@ -1221,7 +1226,16 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
     return voice_id, speed
 
 
-_ENGINE_KEYS = ("local", "openai_tts", "cartesia", "libra", "pocket_tts", "piper", "neutts", "lfm3_tts")
+_ENGINE_KEYS = (
+    "local",
+    "openai_tts",
+    "cartesia",
+    "libra",
+    "pocket_tts",
+    "piper",
+    "neutts",
+    "lfm3_tts",
+)
 _engine_cache: dict[str, object] = {}
 _engine_lock = threading.Lock()
 
@@ -1234,8 +1248,8 @@ def _engine_backend(key: str):
         cached = _engine_cache.get(key)
         if cached is not None:
             return cached
-        from myjarvis.core.registry import TTSRegistry
         import myjarvis.speech  # noqa: F401
+        from myjarvis.core.registry import TTSRegistry
 
         if not TTSRegistry.contains(key):
             return None
@@ -1266,11 +1280,15 @@ async def tts_engines():
                 try:
                     voices = list(backend.available_voices())
                 except Exception:  # noqa: BLE001 - a backend may not enumerate its voices
-                    logger.debug("TTS engine %s did not list its voices", key, exc_info=True)
+                    logger.debug(
+                        "TTS engine %s did not list its voices", key, exc_info=True
+                    )
                 try:
                     names = dict(backend.available_voice_names())
                 except Exception:  # noqa: BLE001 - names are optional
-                    logger.debug("TTS engine %s did not list voice names", key, exc_info=True)
+                    logger.debug(
+                        "TTS engine %s did not list voice names", key, exc_info=True
+                    )
             out.append(
                 {
                     "id": key,
@@ -1668,14 +1686,14 @@ def include_all_routes(app) -> None:
     from myjarvis.server.assurance_routes import (
         router as assurance_router,  # noqa: PLC0415
     )
+    from myjarvis.server.behavior_analysis_routes import (
+        router as behavior_analysis_router,  # noqa: PLC0415
+    )
     from myjarvis.server.hud_native import (
         router as hud_native_router,  # noqa: PLC0415
     )
     from myjarvis.server.screen_routes import (
         router as screen_router,  # noqa: PLC0415
-    )
-    from myjarvis.server.behavior_analysis_routes import (
-        router as behavior_analysis_router,  # noqa: PLC0415
     )
 
     app.include_router(approval_router)

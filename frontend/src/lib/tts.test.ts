@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./api', () => ({
   synthesizeSpeech: vi.fn(),
   fetchTtsHealth: vi.fn(),
+  postVoiceState: vi.fn(() => Promise.resolve()),
+  postVoiceWaveform: vi.fn(() => Promise.resolve()),
 }));
 
 import { synthesizeSpeech, fetchTtsHealth } from './api';

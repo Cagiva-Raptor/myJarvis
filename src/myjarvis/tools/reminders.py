@@ -16,7 +16,6 @@ import json
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from myjarvis.core.config import DEFAULT_CONFIG_DIR
@@ -65,7 +64,11 @@ def _loop() -> None:
             changed = False
             now = _now()
             for it in items:
-                if not it.get("done") and not it.get("due") and float(it.get("due_ts", 0)) <= now:
+                if (
+                    not it.get("done")
+                    and not it.get("due")
+                    and float(it.get("due_ts", 0)) <= now
+                ):
                     it["due"] = True
                     changed = True
             if changed:
@@ -108,14 +111,18 @@ class ReminderAddTool(BaseTool):
         return ToolSpec(
             name="reminder_add",
             description=(
-                "Add a reminder. 'due' is minutes from now (number) or an ISO timestamp. "
+                "Add a reminder. 'due' is minutes from now (number) "
+                "or an ISO timestamp. "
                 "Overdue reminders are restored after a restart."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "text": {"type": "string", "description": "What to remind about."},
-                    "due": {"description": "Minutes from now (number) or ISO timestamp.", "oneOf": [{"type": "number"}, {"type": "string"}]},
+                    "due": {
+                        "description": "Minutes from now (number) or ISO timestamp.",
+                        "oneOf": [{"type": "number"}, {"type": "string"}],
+                    },
                 },
                 "required": ["text", "due"],
                 "additionalProperties": False,
@@ -126,16 +133,34 @@ class ReminderAddTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         text = str(params.get("text") or "").strip()
         if not text:
-            return ToolResult(tool_name="reminder_add", content="Reminder text is required.", success=False)
+            return ToolResult(
+                tool_name="reminder_add",
+                content="Reminder text is required.",
+                success=False,
+            )
         try:
             due_ts = _parse_due(params.get("due"))
         except (TypeError, ValueError) as exc:
             return ToolResult(tool_name="reminder_add", content=str(exc), success=False)
         items = _load()
         rid = f"r{int(time.time() * 1000)}"
-        items.append({"id": rid, "text": text, "due_ts": due_ts, "due": False, "done": False, "created_at": datetime.now(timezone.utc).isoformat()})
+        items.append(
+            {
+                "id": rid,
+                "text": text,
+                "due_ts": due_ts,
+                "due": False,
+                "done": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
         _save(items)
-        return ToolResult(tool_name="reminder_add", content=f"Reminder '{rid}' set.", success=True, metadata={"id": rid})
+        return ToolResult(
+            tool_name="reminder_add",
+            content=f"Reminder '{rid}' set.",
+            success=True,
+            metadata={"id": rid},
+        )
 
 
 @ToolRegistry.register("reminder_list")
@@ -147,19 +172,27 @@ class ReminderListTool(BaseTool):
         return ToolSpec(
             name="reminder_list",
             description="List pending and due reminders.",
-            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
             category="reminders",
         )
 
     def execute(self, **params: Any) -> ToolResult:
         items = [it for it in _load() if not it.get("done")]
         if not items:
-            return ToolResult(tool_name="reminder_list", content="No pending reminders.", success=True)
+            return ToolResult(
+                tool_name="reminder_list", content="No pending reminders.", success=True
+            )
         lines = []
         for it in items:
             state = "DUE" if it.get("due") else "pending"
             lines.append(f"[{it['id']}] ({state}) {it['text']}")
-        return ToolResult(tool_name="reminder_list", content="\n".join(lines), success=True)
+        return ToolResult(
+            tool_name="reminder_list", content="\n".join(lines), success=True
+        )
 
 
 @ToolRegistry.register("reminder_ack")
@@ -186,9 +219,15 @@ class ReminderAckTool(BaseTool):
         before = len(items)
         items = [it for it in items if it.get("id") != rid]
         if len(items) == before:
-            return ToolResult(tool_name="reminder_ack", content=f"Reminder '{rid}' not found.", success=False)
+            return ToolResult(
+                tool_name="reminder_ack",
+                content=f"Reminder '{rid}' not found.",
+                success=False,
+            )
         _save(items)
-        return ToolResult(tool_name="reminder_ack", content=f"Acknowledged '{rid}'.", success=True)
+        return ToolResult(
+            tool_name="reminder_ack", content=f"Acknowledged '{rid}'.", success=True
+        )
 
 
 __all__ = ["ReminderAddTool", "ReminderListTool", "ReminderAckTool"]

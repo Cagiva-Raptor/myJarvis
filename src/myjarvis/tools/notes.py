@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet
@@ -74,7 +73,10 @@ class NoteAddTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="note_add",
-            description="Add an encrypted note. The note is stored locally and encrypted at rest.",
+            description=(
+                "Add an encrypted note. The note is stored locally and "
+                "encrypted at rest."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -90,7 +92,9 @@ class NoteAddTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         text = str(params.get("text") or "").strip()
         if not text:
-            return ToolResult(tool_name="note_add", content="Note text is required.", success=False)
+            return ToolResult(
+                tool_name="note_add", content="Note text is required.", success=False
+            )
         title = str(params.get("title") or "").strip()
         notes = _load_notes()
         note = {
@@ -101,7 +105,12 @@ class NoteAddTool(BaseTool):
         }
         notes.append(note)
         _save_notes(notes)
-        return ToolResult(tool_name="note_add", content=f"Saved note '{note['id']}'.", success=True, metadata={"id": note["id"]})
+        return ToolResult(
+            tool_name="note_add",
+            content=f"Saved note '{note['id']}'.",
+            success=True,
+            metadata={"id": note["id"]},
+        )
 
 
 @ToolRegistry.register("note_list")
@@ -113,7 +122,11 @@ class NoteListTool(BaseTool):
         return ToolSpec(
             name="note_list",
             description="List encrypted notes (decrypted).",
-            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
             category="notes",
         )
 
@@ -121,7 +134,10 @@ class NoteListTool(BaseTool):
         notes = _load_notes()
         if not notes:
             return ToolResult(tool_name="note_list", content="No notes.", success=True)
-        lines = [f"[{n['id']}] {n.get('title','').strip() or '(untitled)'}: {n['text']}" for n in notes]
+        lines = [
+            f"[{n['id']}] {n.get('title', '').strip() or '(untitled)'}: {n['text']}"
+            for n in notes
+        ]
         return ToolResult(tool_name="note_list", content="\n".join(lines), success=True)
 
 
@@ -149,9 +165,15 @@ class NoteDeleteTool(BaseTool):
         before = len(notes)
         notes = [n for n in notes if n.get("id") != nid]
         if len(notes) == before:
-            return ToolResult(tool_name="note_delete", content=f"Note '{nid}' not found.", success=False)
+            return ToolResult(
+                tool_name="note_delete",
+                content=f"Note '{nid}' not found.",
+                success=False,
+            )
         _save_notes(notes)
-        return ToolResult(tool_name="note_delete", content=f"Deleted note '{nid}'.", success=True)
+        return ToolResult(
+            tool_name="note_delete", content=f"Deleted note '{nid}'.", success=True
+        )
 
 
 __all__ = ["NoteAddTool", "NoteListTool", "NoteDeleteTool"]

@@ -139,7 +139,9 @@ def test_sdist_omits_desktop_binaries_and_rebuilds_runtime_wheel(tmp_path) -> No
             shutil.copytree(
                 source,
                 destination,
-                ignore=shutil.ignore_patterns("node_modules", "__pycache__"),
+                ignore=shutil.ignore_patterns(
+                    "node_modules", "__pycache__", "dist"
+                ),
             )
         else:
             shutil.copy2(source, destination)

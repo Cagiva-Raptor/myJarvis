@@ -226,7 +226,9 @@ class OrchestratorAgent(ToolUsingAgent):
                             )
                         final_answer = "\n".join(lines)
                     elif not final_answer.strip():
-                        final_answer = "I could not generate a response. Please try again."
+                        final_answer = (
+                            "I could not generate a response. Please try again."
+                        )
                 self._emit_turn_end(turns=turns)
                 return AgentResult(
                     content=final_answer,
@@ -461,6 +463,7 @@ class OrchestratorAgent(ToolUsingAgent):
                 # "done" messages for Home Assistant and other actions.
                 if (
                     not action_claim_retried
+                    and not all_tool_results
                     and self._looks_like_action_claim(content, input)
                 ):
                     action_claim_retried = True
@@ -671,7 +674,10 @@ class OrchestratorAgent(ToolUsingAgent):
         # Max turns exceeded
         final_content = self._strip_think_tags(content) if content else ""
         if not final_content.strip() and all_tool_results:
-            lines = ["I could not complete the lookup within the turn limit. Tool results:"]
+            lines = [
+                "I could not complete the lookup within the turn limit. "
+                "Tool results:"
+            ]
             for tr in all_tool_results:
                 status = "ok" if tr.success else "failed"
                 lines.append(

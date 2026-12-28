@@ -12,25 +12,23 @@ Requires the ``colbert-ai`` and ``torch`` packages::
 from __future__ import annotations
 
 import uuid
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional, Tuple
 
-try:
-    import torch  # noqa: F401
-except ImportError as exc:
+# Check availability without importing torch: importing it is slow and pulls
+# in numpy, which must not happen when the CLI starts.
+if find_spec("torch") is None:
     raise ImportError(
         "PyTorch is required for the ColBERT memory backend. "
         "Install it with:\n\n"
         "    pip install torch\n"
-    ) from exc
-
-try:
-    from colbert.modeling.checkpoint import Checkpoint  # noqa: F401
-except ImportError as exc:
+    )
+if find_spec("colbert") is None:
     raise ImportError(
         "The 'colbert-ai' package is required for the ColBERT "
         "memory backend. Install it with:\n\n"
         "    pip install colbert-ai\n"
-    ) from exc
+    )
 
 from myjarvis.core.events import EventType, get_event_bus
 from myjarvis.core.registry import MemoryRegistry

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -57,12 +58,11 @@ def test_read_document_utf8_fallback(tmp_path: Path):
 def test_read_document_pdf_missing_dep(tmp_path: Path):
     p = tmp_path / "doc.pdf"
     p.write_bytes(b"%PDF-1.4 fake pdf content")
-    # Should raise ImportError when pdfplumber not installed
-    # or succeed if it IS installed — either way just check it's handled
-    try:
-        read_document(p)
-    except ImportError as exc:
-        assert "pdfplumber" in str(exc)
+    import sys
+
+    with patch.dict(sys.modules, {"pdfplumber": None}):
+        with pytest.raises(ImportError, match="pdfplumber"):
+            read_document(p)
 
 
 def test_read_document_not_found(tmp_path: Path):

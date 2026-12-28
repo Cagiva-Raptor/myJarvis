@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from myjarvis.core.config import JarvisConfig
     from myjarvis.speech._stubs import SpeechBackend
 
-# Ondersteunde spraak-backends. LFM3-Omni is de standaard; Whisper en Parakeet zijn de reserves.
+# Ondersteunde spraak-backends. LFM3-Omni is de standaard;
+# Whisper en Parakeet zijn de reserves.
 DISCOVERY_ORDER = [
     "lfm3",
     "whisper",

@@ -13,8 +13,6 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
-import numpy as np
-
 from myjarvis.core.registry import TTSRegistry
 from myjarvis.speech.tts import TTSBackend, TTSResult
 
@@ -83,13 +81,21 @@ class LFM3TTSBackend(TTSBackend):
                     {"role": "system", "content": instruction},
                     {"role": "user", "content": text},
                 ]
-                prompt = apply_chat_template(processor, self._config, messages, use_tts_template=True)
-                result = generate_audio(model, processor, prompt, temperature=0.0, verbose=False)
+                prompt = apply_chat_template(
+                    processor, self._config, messages, use_tts_template=True
+                )
+                result = generate_audio(
+                    model, processor, prompt, temperature=0.0, verbose=False
+                )
         except Exception as exc:
             self._last_error = str(exc)
             raise
         self._last_error = None
-        audio = np.asarray(result.audio if hasattr(result, "audio") else result).squeeze()
+        import numpy as np
+
+        audio = np.asarray(
+            result.audio if hasattr(result, "audio") else result
+        ).squeeze()
         buf = io.BytesIO()
         sf.write(buf, audio, _SAMPLE_RATE, format="WAV")
         return TTSResult(

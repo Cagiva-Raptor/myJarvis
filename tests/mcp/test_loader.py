@@ -99,6 +99,7 @@ class TestLoaderTokenPlumbing:
         _mock_mcp_stack["http"].assert_called_once_with(
             url="http://homeassistant.local:8123/mcp",
             token="ha-llat-secret",
+            verify=True,
         )
 
     def test_no_token_passes_none(self, _mock_mcp_stack):
@@ -113,6 +114,7 @@ class TestLoaderTokenPlumbing:
         _mock_mcp_stack["http"].assert_called_once_with(
             url="http://localhost:9583/mcp",
             token=None,
+            verify=True,
         )
 
     def test_stdio_server_does_not_get_token_kwarg(self, _mock_mcp_stack):

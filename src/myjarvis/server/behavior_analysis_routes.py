@@ -30,7 +30,6 @@ class ScanRequest(BaseModel):
     disclaimer: str = "Experimental measurement, not a lie detector"
 
 
-
 def _conn() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -58,9 +57,20 @@ async def save_scan(body: ScanRequest) -> Dict[str, Any]:
 
     with _conn() as conn:
         cur = conn.execute(
-            "INSERT INTO scans (source, filename, duration_seconds, claim, status, frame_count, landmark_count, metrics_json, disclaimer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (body.source, body.filename, body.duration_seconds, body.claim, body.status,
-             body.frame_count, body.landmark_count, json.dumps(body.metrics), body.disclaimer),
+            "INSERT INTO scans (source, filename, duration_seconds, claim, status, "
+            "frame_count, landmark_count, metrics_json, disclaimer) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                body.source,
+                body.filename,
+                body.duration_seconds,
+                body.claim,
+                body.status,
+                body.frame_count,
+                body.landmark_count,
+                json.dumps(body.metrics),
+                body.disclaimer,
+            ),
         )
         return {"id": cur.lastrowid, "saved": True}
 

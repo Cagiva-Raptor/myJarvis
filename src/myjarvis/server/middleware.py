@@ -74,7 +74,8 @@ def create_security_middleware() -> Any:
                 )
                 response.headers["Content-Security-Policy"] = (
                     "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                    "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; "
+                    "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
+                    "'wasm-unsafe-eval' blob:; "
                     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                     "connect-src 'self' http: https: ws: wss:; "
                     "media-src 'self' blob: https:; "

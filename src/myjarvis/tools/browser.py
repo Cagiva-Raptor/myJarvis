@@ -41,7 +41,7 @@ class _BrowserSession:
             except OSError:
                 obscura_url = ""
         if obscura_url:
-            # Optional local Obscura automation backend. No stealth mode is enabled here.
+            # Optional local Obscura backend. No stealth mode is enabled here.
             self._browser = self._playwright.chromium.connect_over_cdp(obscura_url)
             if self._browser.contexts:
                 context = self._browser.contexts[0]

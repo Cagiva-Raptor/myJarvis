@@ -57,7 +57,7 @@ class TestDiscoverHTTPServer:
         # token=None is now forwarded explicitly (#461) so authenticated
         # MCP servers can use it; missing config field → None → no header.
         mock_transport_cls.assert_called_once_with(
-            url="http://172.16.3.1:9583/mcp", token=None
+            url="http://172.16.3.1:9583/mcp", token=None, verify=True
         )
         mock_client_cls.return_value.initialize.assert_called_once()
         assert len(result) == 2
@@ -393,5 +393,5 @@ class TestStringConfig:
         # token=None is forwarded by the builder (#461) — see comment in
         # TestDiscoverHTTPServer.test_url_config_uses_http_transport.
         mock_transport_cls.assert_called_once_with(
-            url="http://localhost:8080/mcp", token=None
+            url="http://localhost:8080/mcp", token=None, verify=True
         )

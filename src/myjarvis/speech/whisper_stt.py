@@ -19,7 +19,10 @@ from myjarvis.speech._stubs import SpeechBackend, TranscriptionResult
 
 logger = logging.getLogger(__name__)
 
-_MODEL_GLOB = str(Path.home() / ".cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots/*")
+_MODEL_GLOB = str(
+    Path.home()
+    / ".cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots/*"
+)
 _MIN_SECONDS = 0.3
 
 
@@ -49,7 +52,9 @@ class WhisperSpeechBackend(SpeechBackend):
 
             model_dir = self._resolve_model_dir()
             if not model_dir:
-                raise RuntimeError("Whisper-model niet gevonden in de Hugging Face-cache")
+                raise RuntimeError(
+                    "Whisper-model niet gevonden in de Hugging Face-cache"
+                )
             self._model = WhisperModel(model_dir, device="cpu", compute_type="int8")
         return self._model
 

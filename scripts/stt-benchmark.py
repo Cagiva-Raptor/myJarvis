@@ -2,7 +2,8 @@
 """STT benchmark: run a speech model over labelled WAV files.
 
 Map met opnames: elk <naam>.wav met een <naam>.txt (de verwachte tekst).
-Gebruik:  python3 scripts/stt-benchmark.py <set-map> [--engine parakeet|whisper] [--language nl|en]
+Gebruik:  python3 scripts/stt-benchmark.py <set-map> [--engine parakeet|whisper]
+          [--language nl|en]
 
 Engines:
   parakeet  de app-backend (transcribe-cpp CLI). De taalhint wordt hier niet gebruikt.
@@ -28,7 +29,12 @@ CLI = Path.home() / ".myjarvis/engines/transcribe-cpp/transcribe-cpp"
 MODEL = Path.home() / ".myjarvis/models/parakeet-tdt-0.6b-v3-Q4_K_M.gguf"
 BENCH = Path.home() / ".myjarvis/stt-bench"
 WHISPER_PY = BENCH / "whisper-venv/bin/python"
-WHISPER_MODEL = glob.glob(str(Path.home() / ".cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots/*"))
+WHISPER_MODEL = glob.glob(
+    str(
+        Path.home()
+        / ".cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots/*"
+    )
+)
 HERE = Path(__file__).resolve().parent
 CYRILLIC = re.compile("[\u0400-\u04ff]")
 
@@ -48,8 +54,16 @@ def parakeet(wav: Path) -> str:
 def whisper_batch(wavs: list[Path], language: str | None) -> dict[str, str]:
     if not WHISPER_MODEL:
         raise SystemExit("faster-whisper-small niet gevonden in de Hugging Face-cache.")
-    cmd = [str(WHISPER_PY), str(HERE / "stt-whisper.py"), WHISPER_MODEL[0], language or "-", *map(str, wavs)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False)
+    cmd = [
+        str(WHISPER_PY),
+        str(HERE / "stt-whisper.py"),
+        WHISPER_MODEL[0],
+        language or "-",
+        *map(str, wavs),
+    ]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=1800, check=False
+    )
     if proc.returncode != 0:
         raise SystemExit(f"whisper faalde: {proc.stderr.strip()[-400:]}")
     out = {}
@@ -73,7 +87,11 @@ def main() -> int:
         print("Geen <naam>.wav + <naam>.txt paren gevonden.", file=sys.stderr)
         return 1
 
-    outputs = whisper_batch([w for w, _ in pairs], args.language) if args.engine == "whisper" else {}
+    outputs = (
+        whisper_batch([w for w, _ in pairs], args.language)
+        if args.engine == "whisper"
+        else {}
+    )
 
     now = datetime.now()
     items = []
@@ -83,13 +101,27 @@ def main() -> int:
         got = outputs.get(wav.name, "") if args.engine == "whisper" else parakeet(wav)
         ok = norm(got) == norm(expected)
         has_cyr = bool(CYRILLIC.search(got))
-        items.append({"file": wav.name, "expected": expected, "stt": got, "exact": ok, "cyrillic": has_cyr})
-        print(f"{wav.name:<28} {expected:<24} {got:<24} {'✔' if ok else '✘'}   {'⚠' if has_cyr else ''}")
+        items.append(
+            {
+                "file": wav.name,
+                "expected": expected,
+                "stt": got,
+                "exact": ok,
+                "cyrillic": has_cyr,
+            }
+        )
+        print(
+            f"{wav.name:<28} {expected:<24} {got:<24} "
+            f"{'✔' if ok else '✘'}   {'⚠' if has_cyr else ''}"
+        )
 
     total = len(items)
     exact = sum(i["exact"] for i in items)
     cyr = sum(i["cyrillic"] for i in items)
-    print(f"\nengine: {args.engine}  exact: {exact}/{total}  cyrillisch: {cyr}/{total}  taal: {args.language or 'auto'}")
+    print(
+        f"\nengine: {args.engine}  exact: {exact}/{total}  "
+        f"cyrillisch: {cyr}/{total}  taal: {args.language or 'auto'}"
+    )
 
     results_dir = args.folder / "results"
     results_dir.mkdir(exist_ok=True)

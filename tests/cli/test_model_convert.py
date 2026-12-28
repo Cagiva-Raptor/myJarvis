@@ -25,6 +25,8 @@ class TestModelConvert:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """convert some/repo -q --engine mlx calls mlx_lm.convert with quantize=True."""
+        # A wide console keeps the hint line from wrapping in narrow terminals.
+        monkeypatch.setenv("COLUMNS", "200")
         # Create a fake output directory
         output_dir = tmp_path / "some--repo-mlx"
         output_dir.mkdir(parents=True)

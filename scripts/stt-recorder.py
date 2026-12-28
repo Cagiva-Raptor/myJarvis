@@ -35,25 +35,32 @@ MAX_BYTES = 10 * 1024 * 1024
 TOKEN = ""
 
 DENIED_PAGE = (
-    "<!doctype html><html lang=\"nl\"><head><meta charset=\"utf-8\">"
-    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Geen toegang</title>"
+    '<!doctype html><html lang="nl"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    "<title>Geen toegang</title>"
     "<style>"
     ":root{color-scheme:dark}"
     "*{box-sizing:border-box}"
     "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
     "font-family:-apple-system,system-ui,sans-serif;color:#e6edf3;"
-    "background:radial-gradient(900px 500px at 50% -10%,#2a1a20 0%,transparent 60%),#0b0f14}"
-    ".card{width:min(420px,90vw);background:#131a22;border:1px solid #3b2228;border-radius:20px;"
+    "background:radial-gradient(900px 500px at 50% -10%,#2a1a20 0%,"
+    "transparent 60%),#0b0f14}"
+    ".card{width:min(420px,90vw);background:#131a22;border:1px solid #3b2228;"
+    "border-radius:20px;"
     "padding:36px 28px;text-align:center;box-shadow:0 20px 50px -20px rgba(0,0,0,.6)}"
-    ".icon{width:64px;height:64px;margin:0 auto 18px;border-radius:50%;display:flex;align-items:center;"
-    "justify-content:center;background:#2a1417;border:1px solid #6b2328;color:#f85149;font-size:28px}"
+    ".icon{width:64px;height:64px;margin:0 auto 18px;border-radius:50%;"
+    "display:flex;align-items:center;"
+    "justify-content:center;background:#2a1417;border:1px solid #6b2328;"
+    "color:#f85149;font-size:28px}"
     "h1{font-size:20px;margin:0 0 8px}"
     "p{margin:0;color:#8b96a5;font-size:14px;line-height:1.5}"
-    "code{color:#e6edf3;background:#0d131a;border:1px solid #243041;border-radius:6px;padding:1px 6px}"
-    "</style></head><body><div class=\"card\">"
-    "<div class=\"icon\">&#128274;</div>"
+    "code{color:#e6edf3;background:#0d131a;border:1px solid #243041;"
+    "border-radius:6px;padding:1px 6px}"
+    '</style></head><body><div class="card">'
+    '<div class="icon">&#128274;</div>'
     "<h1>Geen toegang</h1>"
-    "<p>De link is ongeldig of de token ontbreekt.<br>Open de link met <code>?k=</code> uit "
+    "<p>De link is ongeldig of de token ontbreekt.<br>"
+    "Open de link met <code>?k=</code> uit "
     "<code>~/.myjarvis/stt-bench/token</code>.</p>"
     "</div></body></html>"
 ).encode("utf-8")
@@ -95,13 +102,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        for key, value in (extra or []):
+        for key, value in extra or []:
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
     def _json(self, code, obj):
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        self._send(
+            code,
+            json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
 
     def _denied(self, code=403):
         self._send(code, DENIED_PAGE, "text/html; charset=utf-8")
@@ -124,9 +135,14 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             given = qs.get("k", [""])[0]
             if token_ok(given):
-                # Token uit de URL naar een cookie; daarna verdwijnt hij uit de adresbalk.
-                cookie = f"{COOKIE}={given}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"
-                self._send(302, b"", "text/plain", [("Location", "/"), ("Set-Cookie", cookie)])
+                # Token uit de URL naar een cookie; daarna verdwijnt hij uit de URL.
+                cookie = (
+                    f"{COOKIE}={given}; Path=/; HttpOnly; SameSite=Strict; "
+                    "Max-Age=2592000"
+                )
+                self._send(
+                    302, b"", "text/plain", [("Location", "/"), ("Set-Cookie", cookie)]
+                )
             elif self._session_ok():
                 self._send(200, HTML.read_bytes(), "text/html; charset=utf-8")
             else:

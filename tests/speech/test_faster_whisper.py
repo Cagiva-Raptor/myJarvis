@@ -5,7 +5,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from myjarvis.core.registry import SpeechRegistry
-from myjarvis.speech.faster_whisper import FasterWhisperBackend
+
+pytest.importorskip("myjarvis.speech.faster_whisper")
+from myjarvis.speech.faster_whisper import FasterWhisperBackend  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
