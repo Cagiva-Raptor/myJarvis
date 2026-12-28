@@ -151,9 +151,25 @@ def _legacy_linux_daemon(pid: int) -> bool | None:
 
 
 def _registered_pid_alive(pid: int) -> bool:
-    """Reject reused Linux PIDs without comparing mutable wall-clock times."""
+    """Reject reused PIDs, including recycled macOS PIDs for other processes."""
     if not _pid_alive(pid):
         return False
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            command = result.stdout.strip()
+            return bool(
+                re.search(r"(?:jarvis|myjarvis)(?:\.exe)?(?:\s|$)", command, re.I)
+                and re.search(r"\bserve\b", command, re.I)
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True
     if sys.platform != "linux":
         return True
     current = _linux_process_identity(pid)

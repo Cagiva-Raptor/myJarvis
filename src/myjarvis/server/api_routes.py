@@ -1046,6 +1046,15 @@ async def transcribe_speech(request: Request):
 
     audio_bytes = await audio_file.read()
     language = form.get("language")
+    raw_hotwords = form.get("hotwords")
+    if raw_hotwords is not None and not isinstance(raw_hotwords, str):
+        raise HTTPException(status_code=400, detail="'hotwords' must be text")
+    hotwords = (raw_hotwords or "").strip()[:200]
+    extra = (
+        {"hotwords": hotwords}
+        if hotwords and getattr(backend, "supports_hotwords", False)
+        else {}
+    )
 
     # Detect format from filename
     filename = getattr(audio_file, "filename", "audio.wav")
@@ -1065,6 +1074,7 @@ async def transcribe_speech(request: Request):
             audio_bytes,
             format=ext,
             language=language or None,
+            **extra,
         )
     except Exception as exc:
         msg = str(exc).lower()
@@ -1211,7 +1221,7 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
     return voice_id, speed
 
 
-_ENGINE_KEYS = ("local", "openai_tts", "cartesia", "libra", "pocket_tts", "piper")
+_ENGINE_KEYS = ("local", "openai_tts", "cartesia", "libra", "pocket_tts", "piper", "neutts", "lfm3_tts")
 _engine_cache: dict[str, object] = {}
 _engine_lock = threading.Lock()
 
@@ -1664,11 +1674,15 @@ def include_all_routes(app) -> None:
     from myjarvis.server.screen_routes import (
         router as screen_router,  # noqa: PLC0415
     )
+    from myjarvis.server.behavior_analysis_routes import (
+        router as behavior_analysis_router,  # noqa: PLC0415
+    )
 
     app.include_router(approval_router)
     app.include_router(assurance_router)
     app.include_router(hud_native_router)
     app.include_router(screen_router)
+    app.include_router(behavior_analysis_router)
     app.include_router(agents_router)
     app.include_router(memory_router)
     app.include_router(traces_router)

@@ -363,9 +363,17 @@ fn resolve_myjarvis_sidecar() -> Option<String> {
             } else {
                 "x86_64-unknown-linux-gnu"
             };
-            let sidecar = dir.join(format!("myJarvis-{}", triple));
-            if sidecar.is_file() {
-                return Some(sidecar.to_string_lossy().into_owned());
+            // Tauri bundles the sidecar beside the executable. Some bundlers
+            // strip the target triple (plain "myJarvis"), others keep it.
+            let plain = if cfg!(target_os = "windows") {
+                dir.join("myJarvis.exe")
+            } else {
+                dir.join("myJarvis")
+            };
+            for sidecar in [plain, dir.join(format!("myJarvis-{}", triple))] {
+                if sidecar.is_file() {
+                    return Some(sidecar.to_string_lossy().into_owned());
+                }
             }
         }
     }
@@ -1336,13 +1344,18 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         s.detail = "Starting API server...".into();
     }
 
+    // Resolve the bundled backend sidecar first. When it is present, the app
+    // runs without a source checkout, uv, git or the Rust toolchain.
+    let sidecar_bin = resolve_myjarvis_sidecar();
+    let use_sidecar = sidecar_bin.is_some();
+
     let uv_bin = resolve_bin("uv");
 
     // Verify uv is actually installed. Concrete per-OS instructions —
     // the generic "install it from astral.sh" was the #1 source of
     // confusion on the Discord support thread; users couldn't tell whether
     // to use winget, scoop, pip, or the official installer.
-    if !std::path::Path::new(&uv_bin).exists() && uv_bin == "uv" {
+    if !use_sidecar && !std::path::Path::new(&uv_bin).exists() && uv_bin == "uv" {
         let mut s = status.lock().await;
         #[cfg(target_os = "windows")]
         let msg = "Could not find 'uv' (Python package manager). \
@@ -1368,9 +1381,13 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         return;
     }
 
-    let mut project_root = find_project_root();
+    let mut project_root = if use_sidecar {
+        None
+    } else {
+        find_project_root()
+    };
 
-    if project_root.is_none() {
+    if !use_sidecar && project_root.is_none() {
         // Auto-clone on first launch
         let git_bin = resolve_bin("git");
 
@@ -1587,15 +1604,14 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         return;
     }
 
-    let root = project_root.as_ref().unwrap();
+    // The sidecar serves everything itself, so it does not need a checkout.
+    // Use the home directory as its working directory in that case.
+    let root = project_root.unwrap_or_else(|| std::path::PathBuf::from(home_dir()));
 
     // When the bundled myJarvis backend sidecar is present, use it directly
     // instead of `uv run jarvis serve`. This makes the backend process show
     // up as `myJarvis` (not `python3.13`) in macOS permission dialogs such
     // as Full Disk Access, and avoids requiring uv/Rust on the user's machine.
-    let sidecar_bin = resolve_myjarvis_sidecar();
-    let use_sidecar = sidecar_bin.is_some();
-
     if !use_sidecar {
         let cargo_bin = resolve_bin("cargo");
         if !std::path::Path::new(&cargo_bin).exists() && cargo_bin == "cargo" {
@@ -1624,7 +1640,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
-            .current_dir(root);
+            .current_dir(&root);
         prepare_subprocess_for_appimage(&mut sync_cmd);
         prepare_backend_python(&mut sync_cmd);
         add_cargo_bin_to_path(&mut sync_cmd);
@@ -1634,12 +1650,12 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             Ok(out) if !out.status.success() => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let mut s = status.lock().await;
-                s.error = Some(format_uv_sync_failure(root, out.status.code(), &stderr));
+                s.error = Some(format_uv_sync_failure(&root, out.status.code(), &stderr));
                 return;
             }
             Err(e) => {
                 let mut s = status.lock().await;
-                s.error = Some(format_uv_sync_spawn_error(root, &uv_bin, &e.to_string()));
+                s.error = Some(format_uv_sync_spawn_error(&root, &uv_bin, &e.to_string()));
                 return;
             }
             Ok(_) => {} // success — fall through
@@ -1649,7 +1665,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             let mut s = status.lock().await;
             s.detail = "Verifying Rust extension (myjarvis_rust)...".into();
         }
-        if let Err(err) = verify_myjarvis_rust_extension(root, &uv_bin).await {
+        if let Err(err) = verify_myjarvis_rust_extension(&root, &uv_bin).await {
             let mut s = status.lock().await;
             s.error = Some(err);
             return;
@@ -1703,7 +1719,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     cmd.args(&serve_argv)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .current_dir(root);
+        .current_dir(&root);
     // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455) —
     // do this BEFORE cmd.env() calls below so our explicit cloud-key env
     // additions aren't accidentally stripped.
@@ -2081,21 +2097,27 @@ async fn fetch_models(api_url: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
-    let uv_bin = resolve_bin("uv");
-
-    let mut cmd_args = vec!["run".to_string(), "jarvis".to_string()];
-    cmd_args.extend(args.iter().cloned());
-
-    let mut cmd = tokio::process::Command::new(&uv_bin);
-    cmd.args(&cmd_args);
-    // Run from the project root so `uv run jarvis` resolves the myJarvis
-    // project regardless of the app's launch cwd. In a packaged install the
-    // cwd isn't the checkout, so without this `jarvis` isn't found and the
-    // backend never starts — the UI then shows "Failed to get response"
-    // (see #531).
-    if let Some(ref root) = find_project_root() {
-        cmd.current_dir(root);
-    }
+    // Prefer the bundled sidecar so this works without uv or a checkout.
+    let mut cmd = if let Some(sidecar) = resolve_myjarvis_sidecar() {
+        let mut cmd = tokio::process::Command::new(sidecar);
+        cmd.args(&args);
+        cmd
+    } else {
+        let uv_bin = resolve_bin("uv");
+        let mut cmd_args = vec!["run".to_string(), "jarvis".to_string()];
+        cmd_args.extend(args.iter().cloned());
+        let mut cmd = tokio::process::Command::new(&uv_bin);
+        cmd.args(&cmd_args);
+        // Run from the project root so `uv run jarvis` resolves the myJarvis
+        // project regardless of the app's launch cwd. In a packaged install the
+        // cwd isn't the checkout, so without this `jarvis` isn't found and the
+        // backend never starts — the UI then shows "Failed to get response"
+        // (see #531).
+        if let Some(ref root) = find_project_root() {
+            cmd.current_dir(root);
+        }
+        cmd
+    };
 
     let is_serve = args.first().map(|a| a.as_str() == "serve").unwrap_or(false);
 
@@ -2189,6 +2211,7 @@ async fn transcribe_audio(
     audio_data: Vec<u8>,
     filename: String,
     language: Option<String>,
+    hotwords: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let url = format!("{}/v1/speech/transcribe", api_url);
     let client = reqwest::Client::new();
@@ -2210,6 +2233,9 @@ async fn transcribe_audio(
     let mut form = reqwest::multipart::Form::new().part("file", part);
     if let Some(lang) = language.filter(|l| !l.trim().is_empty()) {
         form = form.text("language", lang);
+    }
+    if let Some(words) = hotwords.filter(|w| !w.trim().is_empty()) {
+        form = form.text("hotwords", words);
     }
 
     let resp = client

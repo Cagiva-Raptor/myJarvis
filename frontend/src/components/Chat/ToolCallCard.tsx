@@ -3,6 +3,22 @@ import { ChevronDown, ChevronRight, Loader2, CheckCircle2, XCircle } from 'lucid
 import type { ToolCallInfo } from '../../types';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 
+function formatMailResult(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    const mails = Array.isArray(parsed) ? parsed : (parsed.mails ?? parsed.messages ?? parsed.results ?? []);
+    if (!Array.isArray(mails) || mails.length === 0) return typeof parsed === 'string' ? parsed : raw;
+    return mails.map((m: any, i: number) => {
+      const sender = m.from ?? m.sender ?? m.author ?? 'Onbekend';
+      const subject = m.subject ?? m.title ?? '(geen onderwerp)';
+      const date = m.date ?? m.received_at ?? m.timestamp ?? '';
+      return `${i + 1}. ${sender}\n   ${subject}${date ? `\n   ${date}` : ''}`;
+    }).join('\n\n');
+  } catch {
+    return raw;
+  }
+}
+
 interface Props {
   toolCall: ToolCallInfo;
 }
@@ -33,7 +49,7 @@ function previewArgs(raw: string): string {
 }
 
 export function ToolCallCard({ toolCall }: Props) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(() => toolCall.tool?.toLowerCase().includes('mail') === true);
   const config = statusConfig[toolCall.status];
   const StatusIcon = config.icon;
   // Persisted conversations may contain the pre-fix object payload despite
@@ -153,7 +169,9 @@ export function ToolCallCard({ toolCall }: Props) {
                   wordBreak: 'break-word',
                 }}
               >
-                {toolCall.result}
+                {toolCall.tool?.toLowerCase().includes('mail')
+                  ? formatMailResult(toolCall.result)
+                  : toolCall.result}
               </pre>
             </div>
           )}

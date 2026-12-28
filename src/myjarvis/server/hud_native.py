@@ -131,6 +131,7 @@ def _current_status() -> Dict[str, Any]:
         return {
             "available": _resolve_helper() is not None,
             "running": _state.running,
+            "remote": _state.remote,
             "confirmed": _state.confirmed,
             "seq": _state.seq,
         }

@@ -266,6 +266,18 @@ interface Settings {
   hudUndocked: boolean;
   /** Auto-undock the HUD when the main window is minimized, and dock it back when restored. */
   hudAutoUndockOnMinimize: boolean;
+  /** Weather tool enabled (Open-Meteo/OpenWeatherMap). */
+  weatherEnabled: boolean;
+  /** Activity view: log session replies and actions. */
+  activityViewEnabled: boolean;
+  /** Wake phrase ("Jarvis") with chime + sleep/resume. Off by default. */
+  wakePhraseEnabled: boolean;
+  /** Encrypted notes (Fernet). */
+  encryptedNotesEnabled: boolean;
+  /** Reminders with scheduler. */
+  remindersEnabled: boolean;
+  /** Desktop app/media actions (gated by JARVIS_DESKTOP_ENABLED). */
+  desktopActionsEnabled: boolean;
 }
 
 function loadSettings(): Settings {
@@ -288,7 +300,7 @@ function loadSettings(): Settings {
     voiceAutoplay: false,
     voiceIds: {},
     voiceEngines: {},
-    voiceEnginesEnabled: { libra: true, pocket_tts: true, local: true, openai_tts: true, cartesia: true, piper: true },
+    voiceEnginesEnabled: { libra: true, pocket_tts: true, local: true, openai_tts: true, cartesia: true, piper: true, neutts: true, lfm3_tts: true },
     speechLanguage: 'auto',
     defaultChatLanguage: 'auto',
     voiceAutoSend: false,
@@ -318,6 +330,12 @@ function loadSettings(): Settings {
     hudNativeApp: true,
     hudUndocked: false,
     hudAutoUndockOnMinimize: true,
+    weatherEnabled: true,
+    activityViewEnabled: true,
+    wakePhraseEnabled: false,
+    encryptedNotesEnabled: false,
+    remindersEnabled: true,
+    desktopActionsEnabled: false,
   };
   try {
     const raw = readWithLegacy(SETTINGS_KEY, LEGACY_SETTINGS_KEY);
@@ -342,6 +360,24 @@ const INITIAL_STREAM: StreamState = {
   activeToolCalls: [],
   content: '',
 };
+
+interface SttTraceEntry {
+  id: string;
+  time: number;
+  /** Language hint sent with the audio (chat language, else setting). */
+  hint: string | null;
+  /** Language the transcriber reported back. */
+  detectedLanguage: string | null;
+  /** Raw transcriber output, before anything else touches it. */
+  rawText: string;
+  /** Whether the output contains Cyrillic letters (common misrecognition for Latin speech). */
+  cyrillic: boolean;
+  durationSeconds: number;
+  /** Set when the text ran as a local instant command instead of a prompt. */
+  instant?: boolean;
+  /** The text that was finally sent to the model as the prompt. */
+  prompt?: string;
+}
 
 interface AppState {
   // Conversations
@@ -417,6 +453,10 @@ interface AppState {
   deepResearch: boolean;
   setDeepResearch: (on: boolean) => void;
 
+  // Emergency stop (ITACHI-style): blocks sending until resumed.
+  emergencyStopped: boolean;
+  setEmergencyStopped: (on: boolean) => void;
+
   // Actions: models & server
   setModels: (models: ModelInfo[]) => void;
   setModelsLoading: (loading: boolean) => void;
@@ -458,6 +498,11 @@ interface AppState {
   logEntries: LogEntry[];
   addLogEntry: (entry: LogEntry) => void;
   clearLogs: () => void;
+
+  // Speech trace: what each voice recording turned into (not persisted)
+  sttTrace: SttTraceEntry[];
+  addSttTrace: (entry: SttTraceEntry) => void;
+  patchLastSttTrace: (patch: Partial<SttTraceEntry>) => void;
 
   // Model loading
   modelLoading: boolean;
@@ -824,6 +869,8 @@ export const useAppStore = create<AppState>((set, get) => {
     // ── Deep Research ─────────────────────────────────────────────
     deepResearch: false,
     setDeepResearch: (on: boolean) => set({ deepResearch: on }),
+    emergencyStopped: false,
+    setEmergencyStopped: (on: boolean) => set({ emergencyStopped: on }),
 
     // ── Models & server ────────────────────────────────────────────
 
@@ -945,6 +992,17 @@ export const useAppStore = create<AppState>((set, get) => {
       logEntries: [...s.logEntries.slice(-499), entry],
     })),
     clearLogs: () => set({ logEntries: [] }),
+
+    // ── Speech trace ────────────────────────────────────────────────
+    sttTrace: [],
+    addSttTrace: (entry) => set((s) => ({
+      sttTrace: [...s.sttTrace.slice(-19), entry],
+    })),
+    patchLastSttTrace: (patch) => set((s) => {
+      if (s.sttTrace.length === 0) return {};
+      const last = s.sttTrace[s.sttTrace.length - 1];
+      return { sttTrace: [...s.sttTrace.slice(0, -1), { ...last, ...patch }] };
+    }),
 
     // ── Model loading ───────────────────────────────────────────────
     modelLoading: false,

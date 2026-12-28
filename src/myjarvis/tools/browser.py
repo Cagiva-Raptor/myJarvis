@@ -29,9 +29,28 @@ class _BrowserSession:
             raise ImportError(
                 "playwright not installed. Install with: uv sync --extra browser"
             )
+        import os
+        import socket
+
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(headless=True)
-        self._page = self._browser.new_page()
+        obscura_url = os.environ.get("OBSCURA_CDP_URL", "").strip()
+        if not obscura_url:
+            try:
+                with socket.create_connection(("127.0.0.1", 9222), timeout=0.15):
+                    obscura_url = "http://127.0.0.1:9222"
+            except OSError:
+                obscura_url = ""
+        if obscura_url:
+            # Optional local Obscura automation backend. No stealth mode is enabled here.
+            self._browser = self._playwright.chromium.connect_over_cdp(obscura_url)
+            if self._browser.contexts:
+                context = self._browser.contexts[0]
+            else:
+                context = self._browser.new_context()
+            self._page = context.pages[0] if context.pages else context.new_page()
+        else:
+            self._browser = self._playwright.chromium.launch(headless=True)
+            self._page = self._browser.new_page()
 
     @property
     def page(self):
@@ -39,7 +58,20 @@ class _BrowserSession:
         return self._page
 
     def close(self) -> None:
-        if self._browser:
+        import os
+        import socket
+
+        obscura_url = os.environ.get("OBSCURA_CDP_URL", "").strip()
+        if not obscura_url:
+            try:
+                with socket.create_connection(("127.0.0.1", 9222), timeout=0.15):
+                    obscura_url = "http://127.0.0.1:9222"
+            except OSError:
+                obscura_url = ""
+
+        # Obscura is an external local service. Closing it must not stop the
+        # Obscura server itself, but disconnecting Playwright is safe.
+        if self._browser and not obscura_url:
             self._browser.close()
         if self._playwright:
             self._playwright.stop()

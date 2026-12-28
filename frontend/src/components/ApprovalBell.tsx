@@ -123,6 +123,25 @@ export function ApprovalBell() {
 
   const count = approvals.length;
 
+  // ITACHI-style keyboard shortcuts: Y approves the first pending, N denies it.
+  useEffect(() => {
+    if (count === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea') return;
+      if (e.key === 'y' || e.key === 'Y') {
+        e.preventDefault();
+        void handleApprove(approvals[0].id);
+      } else if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        void handleDeny(approvals[0].id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [count, approvals]);
+
   return (
     <div
       ref={containerRef}

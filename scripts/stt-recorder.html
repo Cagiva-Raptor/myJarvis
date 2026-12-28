@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STT opnames</title>
+<style>
+  :root { color-scheme: dark; --bg: #0b0f14; --panel: #131a22; --line: #243041; --text: #e6edf3; --muted: #8b96a5; --accent: #58a6ff; --ok: #3fb950; --bad: #f85149; --rec: #ef4444; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; color: var(--text); min-height: 100vh; display: flex; justify-content: center;
+    background: radial-gradient(900px 500px at 50% -10%, #1b2a3d 0%, transparent 60%), var(--bg); }
+  main { width: min(680px, 94vw); padding: 36px 0 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin: 4px 0 22px; }
+  .sub code, .sub span { color: var(--text); }
+  .banner { background: #3b1518; border: 1px solid #6b2328; color: #ffc4c4; padding: 12px 14px; border-radius: 12px; margin-bottom: 16px; display: none; font-size: 14px; }
+  .bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 14px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+  .progress { flex: 1; min-width: 160px; height: 6px; background: var(--line); border-radius: 6px; overflow: hidden; }
+  .progress > div { height: 100%; width: 0; background: linear-gradient(90deg, #2ea043, var(--ok)); border-radius: 6px; transition: width .3s ease; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 28px 24px 22px; text-align: center; box-shadow: 0 20px 50px -20px rgba(0,0,0,.6); }
+  .idx { display: inline-block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; background: #0d131a; border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; }
+  .word { font-size: clamp(30px, 7vw, 44px); font-weight: 650; margin: 18px 0 26px; min-height: 56px; overflow-wrap: anywhere; line-height: 1.15; }
+  button { font: inherit; border: 1px solid transparent; border-radius: 12px; padding: 11px 18px; cursor: pointer; background: #1f6feb; color: #fff; transition: transform .08s ease, background .15s ease, opacity .15s ease; }
+  button:active:not(:disabled) { transform: scale(.97); }
+  button:focus-visible, input:focus-visible, select:focus-visible, li:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.ghost { background: #1c2430; border-color: var(--line); color: var(--text); }
+  button.ghost:hover:not(:disabled) { background: #243042; }
+  button:disabled { opacity: .4; cursor: default; }
+  .recbtn { width: 96px; height: 96px; border-radius: 50%; padding: 0; font-size: 13px; font-weight: 600; background: radial-gradient(circle at 35% 30%, #3a7bd5, #1f4fa3); box-shadow: 0 10px 30px -8px rgba(31,111,235,.6); margin-top: 4px; }
+  .recbtn:hover:not(:disabled) { filter: brightness(1.08); }
+  .recbtn.rec { background: radial-gradient(circle at 35% 30%, #ff6b6b, var(--rec)); box-shadow: 0 0 0 0 rgba(239,68,68,.55); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.55); } 70% { box-shadow: 0 0 0 22px rgba(239,68,68,0); } 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }
+  .row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
+  .meter { height: 10px; background: #0d131a; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 22px auto 0; max-width: 380px; }
+  .meter > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), #d4d43a 70%, var(--bad)); border-radius: 999px; transition: width .05s linear; }
+  .status { min-height: 22px; font-size: 13px; color: var(--muted); margin-top: 14px; }
+  .status.err { color: var(--bad); }
+  .status.ok { color: var(--ok); }
+  audio { margin-top: 16px; width: 100%; display: none; }
+  .add { margin-top: 18px; }
+  ul { list-style: none; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  li { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 14px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; transition: border-color .15s, background .15s; }
+  li:hover { border-color: #3a4a60; }
+  li.cur { border-color: var(--accent); background: #142033; }
+  li.done { background: #0f1f17; border-color: #1f4d33; }
+  li .ok { color: var(--ok); font-weight: 700; }
+  select, input { background: #0d131a; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; font: inherit; }
+  select { max-width: 260px; }
+  input { flex: 1; min-width: 0; }
+  @media (max-width: 480px) { ul { grid-template-columns: 1fr; } .card { padding: 22px 16px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>STT opnames</h1>
+  </header>
+  <div class="sub">Lees het woord hardop voor en neem het op. Opslag: <span id="dir"></span></div>
+  <div id="banner" class="banner">Recorder-server niet bereikbaar. Start <code>python3 scripts/stt-recorder.py</code>.</div>
+  <div class="bar">
+    <select id="mic" aria-label="Microfoon"></select>
+    <select id="lang" aria-label="Taal">
+      <option value="nl">Nederlands</option>
+      <option value="en">English</option>
+    </select>
+    <div class="progress"><div id="pbar"></div></div>
+    <span id="count"></span>
+  </div>
+  <div class="card">
+    <div id="idx" class="idx"></div>
+    <div id="word" class="word"></div>
+    <button id="rec" class="recbtn">● Opnemen</button>
+    <div class="meter"><div id="level"></div></div>
+    <div class="row">
+      <button id="prev" class="ghost">‹ Vorige</button>
+      <button id="play" class="ghost">▶ Afspelen</button>
+      <button id="next" class="ghost">Volgende ›</button>
+    </div>
+    <audio id="audio" controls></audio>
+    <div id="status" class="status"></div>
+  </div>
+  <div class="row add">
+    <input id="custom" placeholder="eigen woord toevoegen">
+    <button id="add" class="ghost">Toevoegen</button>
+  </div>
+  <ul id="list"></ul>
+</main>
+<script>
+const WORDS = {
+  nl: [
+    'Open globe', 'Open dashboard', 'Open instellingen', 'Open Safari', 'Open mail', 'Open kalender',
+    'Scroll omlaag', 'Scroll omhoog', 'Sluit venster', 'Volgende', 'Vorige', 'Herhaal',
+    'Ja', 'Nee', 'Stop', 'Annuleer', 'Bevestig', 'Zet het geluid uit',
+    'Wat is het weer', 'Hoe laat is het',
+  ],
+  en: [
+    'Open globe', 'Open dashboard', 'Open settings', 'Open Safari', 'Open mail', 'Open calendar',
+    'Scroll down', 'Scroll up', 'Close window', 'Next', 'Previous', 'Repeat',
+    'Yes', 'No', 'Stop', 'Cancel', 'Confirm', 'Turn off the sound',
+    'What is the weather', 'What time is it',
+  ],
+};
+
+let lang = localStorage.getItem('sttLang') || 'nl';
+let words = JSON.parse(localStorage.getItem('sttWords-' + lang) || 'null') || WORDS[lang].slice();
+let done = {};
+let device = '';
+const deviceKey = (label) => label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60) || 'standaard_microfoon';
+const setKey = () => `${device}/${lang}`;
+let cur = 0;
+let recorder = null;
+let chunks = [];
+let stream = null;
+let audioCtx = null;
+let rafId = 0;
+let stopTimer = 0;
+let busy = false;
+let serverOk = true;
+
+const $ = (id) => document.getElementById(id);
+const MAX_SECONDS = 8;
+const audioUrl = (name) => `/api/audio?set=${encodeURIComponent(setKey())}&name=${encodeURIComponent(name)}&t=${Date.now()}`;
+
+const slug = (w) => w.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 80) || 'woord';
+
+function setStatus(msg, cls = '') {
+  const el = $('status');
+  el.textContent = msg;
+  el.className = 'status ' + cls;
+}
+
+function save() {
+  localStorage.setItem('sttWords-' + lang, JSON.stringify(words));
+}
+
+function render() {
+  const w = words[cur];
+  $('idx').textContent = `woord ${cur + 1} van ${words.length}`;
+  $('word').textContent = w;
+  const count = words.filter((x) => done[slug(x)]).length;
+  $('count').textContent = `${count} / ${words.length} opgenomen`;
+  $('pbar').style.width = `${(count / words.length) * 100}%`;
+  $('prev').disabled = busy || cur === 0;
+  $('next').disabled = busy || cur === words.length - 1;
+  $('rec').disabled = (busy && !recorder) || !serverOk;
+  const has = !!done[slug(w)];
+  $('play').disabled = busy || !has;
+  $('list').innerHTML = '';
+  words.forEach((x, i) => {
+    const li = document.createElement('li');
+    li.className = (i === cur ? 'cur ' : '') + (done[slug(x)] ? 'done' : '');
+    li.tabIndex = 0;
+    li.textContent = x;
+    if (done[slug(x)]) {
+      const ok = document.createElement('span');
+      ok.className = 'ok';
+      ok.textContent = '✔';
+      li.appendChild(ok);
+    }
+    li.onclick = () => { if (!busy) { cur = i; $('audio').style.display = 'none'; render(); } };
+    $('list').appendChild(li);
+  });
+}
+
+async function loadList() {
+  try {
+    const r = await fetch(`/api/list?set=${encodeURIComponent(setKey())}`);
+    if (!r.ok) throw new Error(String(r.status));
+    const j = await r.json();
+    done = j.done;
+    $('dir').textContent = j.dir;
+    serverOk = true;
+    $('banner').style.display = 'none';
+  } catch {
+    serverOk = false;
+    $('banner').textContent = 'Recorder-server niet bereikbaar. Start scripts/stt-recorder.py en controleer de Tailscale-link.';
+    $('banner').style.display = 'block';
+  }
+  render();
+}
+
+async function loadMics() {
+  try {
+    const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+    tmp.getTracks().forEach((t) => t.stop());
+  } catch {
+    // Zonder toestemming zijn de apparaatnamen leeg; de lijst toont dan alleen IDs.
+  }
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+  const saved = localStorage.getItem('sttMic') || '';
+  const sel = $('mic');
+  sel.innerHTML = '';
+  const def = document.createElement('option');
+  def.value = '';
+  def.textContent = 'Standaard microfoon';
+  sel.appendChild(def);
+  devs.forEach((d, i) => {
+    const o = document.createElement('option');
+    o.value = d.deviceId;
+    o.textContent = d.label || `Microfoon ${i + 1}`;
+    sel.appendChild(o);
+  });
+  sel.value = devs.some((d) => d.deviceId === saved) ? saved : '';
+  sel.onchange = () => {
+    localStorage.setItem('sttMic', sel.value);
+    device = sel.value ? deviceKey(sel.options[sel.selectedIndex].textContent) : 'standaard_microfoon';
+    cur = 0;
+    loadList();
+  };
+  localStorage.setItem('sttMic', sel.value);
+  device = sel.value ? deviceKey(sel.options[sel.selectedIndex].textContent) : 'standaard_microfoon';
+}
+
+function writeStr(view, off, s) {
+  for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+}
+
+async function toWav16k(blob) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  let decoded;
+  try {
+    decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+  } finally {
+    ctx.close();
+  }
+  const frames = Math.max(1, Math.ceil(decoded.duration * 16000));
+  const off = new OfflineAudioContext(1, frames, 16000);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start(0);
+  const pcm = (await off.startRendering()).getChannelData(0);
+
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
+
+  const dataLen = pcm.length * 2;
+  const view = new DataView(new ArrayBuffer(44 + dataLen));
+  writeStr(view, 0, 'RIFF');
+  view.setUint32(4, 36 + dataLen, true);
+  writeStr(view, 8, 'WAVE');
+  writeStr(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true);
+  view.setUint32(28, 32000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(view, 36, 'data');
+  view.setUint32(40, dataLen, true);
+  for (let i = 0; i < pcm.length; i++) {
+    const v = Math.max(-1, Math.min(1, pcm[i]));
+    view.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return { blob: new Blob([view.buffer], { type: 'audio/wav' }), seconds: decoded.duration, peak };
+}
+
+function setRecButton(recording) {
+  const b = $('rec');
+  b.textContent = recording ? '■ Stop' : '● Opnemen';
+  b.className = recording ? 'recbtn rec' : 'recbtn';
+}
+
+function tickLevel(analyser, buf) {
+  analyser.getFloatTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+  const rms = Math.sqrt(sum / buf.length);
+  $('level').style.width = Math.min(100, rms * 300) + '%';
+  rafId = requestAnimationFrame(() => tickLevel(analyser, buf));
+}
+
+async function startRec() {
+  if (busy || !serverOk) return;
+  busy = true;
+  render();
+  try {
+    const mic = $('mic').value;
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: mic ? { exact: mic } : undefined,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+  } catch (e) {
+    busy = false;
+    render();
+    setStatus(`Microfoon niet beschikbaar (${e.name || e.message}). Geef toestemming of kies een andere microfoon.`, 'err');
+    return;
+  }
+  const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t));
+  recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = finishRec;
+  recorder.start();
+
+  audioCtx = new AudioContext();
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;
+  audioCtx.createMediaStreamSource(stream).connect(analyser);
+  tickLevel(analyser, new Float32Array(analyser.fftSize));
+
+  setRecButton(true);
+  busy = true;
+  setStatus('Opnemen… spreek het woord nu uit.');
+  stopTimer = setTimeout(stopRec, MAX_SECONDS * 1000);
+  render();
+}
+
+function stopRec() {
+  clearTimeout(stopTimer);
+  if (recorder && recorder.state !== 'inactive') recorder.stop();
+}
+
+async function finishRec() {
+  cancelAnimationFrame(rafId);
+  $('level').style.width = '0';
+  if (audioCtx) audioCtx.close();
+  stream.getTracks().forEach((t) => t.stop());
+  const type = recorder.mimeType || 'audio/webm';
+  recorder = null;
+  setRecButton(false);
+  const word = words[cur];
+  const name = slug(word);
+  try {
+    setStatus('Verwerken…');
+    const wav = await toWav16k(new Blob(chunks, { type }));
+    if (wav.seconds < 0.3) throw new Error('opname te kort, probeer opnieuw');
+    if (wav.peak < 0.01) throw new Error('geen geluid gehoord; controleer de microfoon of het volume en neem opnieuw op');
+    const url = `/api/save?set=${encodeURIComponent(setKey())}&name=${encodeURIComponent(name)}&text=${encodeURIComponent(word)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'X-Recorder': '1', 'Content-Type': 'audio/wav' },
+      body: wav.blob,
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || `serverfout ${res.status}`);
+    }
+    done[name] = word;
+    setStatus(`Opgeslagen: ${name}.wav (${wav.seconds.toFixed(1)} s, piek ${wav.peak.toFixed(2)})`, 'ok');
+    const audio = $('audio');
+    audio.src = audioUrl(name);
+    audio.style.display = 'block';
+    if (cur < words.length - 1) cur++;
+  } catch (e) {
+    setStatus(`Niet opgeslagen: ${e.message}`, 'err');
+    loadList();
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+function toggleRec() {
+  if (busy && recorder) stopRec();
+  else if (!busy) startRec();
+}
+
+function go(delta) {
+  if (busy) return;
+  const next = cur + delta;
+  if (next < 0 || next >= words.length) return;
+  cur = next;
+  $('audio').style.display = 'none';
+  setStatus('');
+  render();
+}
+
+function playCurrent() {
+  const name = slug(words[cur]);
+  const audio = $('audio');
+  audio.src = audioUrl(name);
+  audio.style.display = 'block';
+  audio.play();
+}
+
+$('rec').onclick = toggleRec;
+$('prev').onclick = () => go(-1);
+$('next').onclick = () => go(1);
+$('play').onclick = playCurrent;
+$('add').onclick = () => {
+  const v = $('custom').value.trim();
+  if (!v) return;
+  words.push(v);
+  cur = words.length - 1;
+  save();
+  $('custom').value = '';
+  $('audio').style.display = 'none';
+  render();
+};
+$('custom').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('add').click(); });
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (!e.repeat) toggleRec();
+  } else if (e.key === 'ArrowRight') go(1);
+  else if (e.key === 'ArrowLeft') go(-1);
+});
+
+$('lang').value = lang;
+$('lang').onchange = () => {
+  lang = $('lang').value;
+  localStorage.setItem('sttLang', lang);
+  words = JSON.parse(localStorage.getItem('sttWords-' + lang) || 'null') || WORDS[lang].slice();
+  cur = 0;
+  $('audio').style.display = 'none';
+  setStatus('');
+  loadList();
+};
+
+(async () => {
+  await loadMics().catch(() => {});
+  await loadList();
+})();
+</script>
+</body>
+</html>

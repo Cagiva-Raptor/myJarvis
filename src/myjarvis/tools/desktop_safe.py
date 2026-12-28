@@ -26,6 +26,26 @@ STATE_DIR = Path.home() / ".myjarvis" / "desktop"
 STOP_FILE = STATE_DIR / "STOP"
 VIEW_ONLY_FILE = STATE_DIR / "view_only"
 
+# 45-second one-time confirmation window (JARVIS_Desktop_AI-inspired).
+_CONFIRM_WINDOW_SECONDS = 45
+_last_gated_action_ts: float = 0.0
+
+
+def _desktop_enabled() -> bool:
+    val = os.environ.get("JARVIS_DESKTOP_ENABLED", "true").strip().lower()
+    return val not in ("false", "0", "no", "off", "")
+
+
+def _recently_confirmed() -> bool:
+    import time
+    return (time.time() - _last_gated_action_ts) < _CONFIRM_WINDOW_SECONDS
+
+
+def _mark_confirmed() -> None:
+    global _last_gated_action_ts
+    import time
+    _last_gated_action_ts = time.time()
+
 READ_ONLY = {"screenshot", "pointer", "frontmost"}
 GATED = {"move", "click", "double_click", "right_click", "drag", "scroll", "type", "key", "open"}
 
@@ -116,13 +136,22 @@ class DesktopSafeTool(BaseTool):
         if is_view_only():
             return ToolResult(tool_name="desktop_safe", content="View-only mode: acting actions are disabled.", success=False)
 
+        if not _desktop_enabled():
+            return ToolResult(tool_name="desktop_safe", content="Desktop actions disabled (JARVIS_DESKTOP_ENABLED=false).", success=False)
+
+        # 45-second one-time confirmation window.
+        if _recently_confirmed():
+            result = DesktopControlTool().execute(**params)
+            _mark_confirmed()
+            result.content = f"{result.content} (within confirmation window)"
+            return result
+
         from myjarvis.tools.desktop_judge import decide
 
         verdict, reason = decide(action, params)
         if verdict == "allow":
-            if is_stopped():
-                return ToolResult(tool_name="desktop_safe", content="Emergency stop is ON. Action refused.", success=False)
             result = DesktopControlTool().execute(**params)
+            _mark_confirmed()
             result.content = f"{result.content} (auto-allowed: {reason})"
             return result
         return _queue_for_approval(action, params)

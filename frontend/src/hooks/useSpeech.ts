@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth, tryInstantCommand, isTauri } from '../lib/api';
+import { hotwordsFor } from '../lib/stt-hotwords';
 import { isLocalCommand } from '../lib/local-commands';
 import { toast } from 'sonner';
 import { useAppStore } from '../lib/store';
@@ -375,12 +376,22 @@ export function useSpeech(options?: UseSpeechOptions) {
         if (preferredChatLang && preferredChatLang !== 'auto') hint = preferredChatLang;
       }
       if (!hint && chosen !== 'auto') hint = chosen;
-      const result = await transcribeAudio(blob, `recording.${ext}`, hint);
+      const result = await transcribeAudio(blob, `recording.${ext}`, hint, hotwordsFor(hint));
       lastLanguageRef.current = normalizeLanguage(result.language) ?? hint ?? null;
+      useAppStore.getState().addSttTrace({
+        id: `${Date.now()}`,
+        time: Date.now(),
+        hint: hint ?? null,
+        detectedLanguage: result.language ?? null,
+        rawText: result.text,
+        cyrillic: /[\u0400-\u04ff]/.test(result.text),
+        durationSeconds: result.duration_seconds,
+      });
       if (!skipInstantCommandsRef.current && !isLocalCommand(result.text)) {
         // Short commands like "scroll down" or "open Safari" run without a model.
         const instant = await tryInstantCommand(result.text);
         if (instant.matched) {
+          useAppStore.getState().patchLastSttTrace({ instant: true });
           if (instant.ok) {
             toast.success('Command uitgevoerd');
           } else if (instant.error) {

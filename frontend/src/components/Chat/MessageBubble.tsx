@@ -111,6 +111,19 @@ export function MessageBubble({ message, isLive = false }: Props) {
   const split = useMemo(() => splitReasoning(message.content), [message.content]);
   const cleanContent = split.answer;
   const reasoningText = showReasoning ? split.reasoning : '';
+  const engine = message.telemetry?.engine?.toLowerCase() || '';
+  const isCloud = engine.includes('cloud') || engine.includes('azure') || engine.includes('copilot') || engine.includes('claude') || engine.includes('openai');
+  const isLocal = engine.includes('ollama') || engine.includes('local') || engine.includes('guardian') || engine.includes('jarvis') || engine.includes('openjarvis');
+  const agentColor = isCloud
+    ? '#c55a11'
+    : isLocal
+      ? '#84cc16'
+      : 'var(--color-text-tertiary)';
+  const agentLabel = isCloud
+    ? 'Cloud agent'
+    : isLocal
+      ? 'Guardian agent'
+      : 'Agent';
 
   // Build a ref→source lookup once per render. Memoized so the rehype plugin
   // identity stays stable until the source list actually changes.
@@ -215,7 +228,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
       {(cleanContent || (isLive && !split.thinking)) && (
         <>
           <div
-            className="mb-1.5"
+            className="mb-1.5 flex items-center gap-2"
             style={{
               fontFamily: 'var(--font-hud)',
               fontSize: 9,
@@ -224,6 +237,9 @@ export function MessageBubble({ message, isLive = false }: Props) {
             }}
           >
             J.A.R.V.I.S.
+            <span className="font-mono text-[8px] px-1.5 py-0.5 rounded border" style={{ color: agentColor, borderColor: agentColor }}>
+              {agentLabel}{message.telemetry?.model_id ? ` · ${message.telemetry.model_id}` : ''}
+            </span>
           </div>
           <HudFrame
             className={`px-3.5 py-2.5 ${isLive ? 'hud-live-ring' : ''}`}

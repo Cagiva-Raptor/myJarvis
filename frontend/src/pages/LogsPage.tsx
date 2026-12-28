@@ -8,6 +8,13 @@ const LEVEL_COLORS: Record<string, string> = {
   error: 'var(--color-error)',
 };
 
+function agentColor(text: string): string | null {
+  const v = text.toLowerCase();
+  if (/\b(cloud|claude|azure|copilot|openai|anthropic)\b/.test(v)) return '#c55a11';
+  if (/\b(local|guardian|ollama|qwen|openjarvis|jarvis)\b/.test(v)) return '#84cc16';
+  return null;
+}
+
 function formatTime(ts: number): string {
   const d = new Date(ts);
   return d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -38,6 +45,8 @@ export function LogsPage() {
               Logs
             </h1>
             <div className="flex items-center gap-2">
+              <span className="text-[10px] px-2 py-1 rounded border font-mono" style={{ color: '#c55a11', borderColor: '#c55a11' }}>Cloud agent</span>
+              <span className="text-[10px] px-2 py-1 rounded border font-mono" style={{ color: '#84cc16', borderColor: '#84cc16' }}>Guardian agent</span>
               <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
                 {logEntries.length} entries
               </span>
@@ -72,19 +81,22 @@ export function LogsPage() {
               No log entries yet. Logs appear as you chat, switch models, and interact with the app.
             </div>
           ) : (
-            logEntries.map((entry, i) => (
-              <div key={i} className="py-0.5">
+            logEntries.map((entry, i) => {
+              const lineColor = agentColor(`${entry.category} ${entry.message}`);
+              return (
+              <div key={i} className="py-0.5 pl-2 border-l-2" style={{ borderColor: lineColor || 'transparent' }}>
                 <span style={{ color: 'var(--color-text-tertiary)' }}>{formatTime(entry.timestamp)}</span>
                 {' '}
-                <span style={{ color: LEVEL_COLORS[entry.level] || 'var(--color-text)' }}>
+                <span style={{ color: lineColor || LEVEL_COLORS[entry.level] || 'var(--color-text)' }}>
                   [{entry.category}]
                 </span>
                 {' '}
-                <span style={{ color: LEVEL_COLORS[entry.level] || 'var(--color-text)' }}>
+                <span style={{ color: lineColor || LEVEL_COLORS[entry.level] || 'var(--color-text)' }}>
                   {entry.message}
                 </span>
               </div>
-            ))
+              );
+            })
           )}
           <div ref={bottomRef} />
         </div>

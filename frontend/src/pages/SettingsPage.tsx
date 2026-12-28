@@ -51,6 +51,7 @@ import {
   fetchSpeechHealth,
   fetchTtsHealth,
   fetchTtsEngines,
+  fetchNativeHudStatus,
   fetchWindowsHudInstaller,
   fetchMacHudInstaller,
   closeNativeHud,
@@ -98,6 +99,7 @@ import { apiFetch } from '../lib/api';
 import { CopyMessageButton } from '../components/Chat/MessageBubble';
 import { SpeakMessageButton } from '../components/Chat/SpeakMessageButton';
 import { TranslateMessageButton } from '../components/Chat/TranslateMessageButton';
+import { SttTracePanel } from '../components/SttTracePanel';
 import {
   hudPopupFeatures,
   hudWindowPosition,
@@ -118,6 +120,8 @@ const VOICE_ENGINE_LABELS: Array<{ id: string; label: string; location: VoiceEng
   { id: 'local', label: 'Local (Supertonic)', location: 'local' },
   { id: 'openai_tts', label: 'OpenAI TTS', location: 'online' },
   { id: 'piper', label: 'Piper (local, offline)', location: 'local' },
+  { id: 'neutts', label: 'NeuTTS Mini (local, EN/ES/FR/DE/IT/PT/JA/KO/ZH)', location: 'local' },
+  { id: 'lfm3_tts', label: 'LFM3-Omni (local, MLX, NL/EN/DE/FR/ES)', location: 'local' },
   { id: 'cartesia', label: 'Cartesia', location: 'online' },
 ];
 
@@ -773,7 +777,7 @@ function GuardianSettings() {
           onClick={() => void save({ enabled: !cfg.enabled })}
           aria-pressed={cfg.enabled}
           className="px-3 py-1.5 rounded-lg text-xs cursor-pointer"
-          style={{ background: cfg.enabled ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: cfg.enabled ? '#fff' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
+          style={{ background: cfg.enabled ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: cfg.enabled ? 'var(--color-on-accent)' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
         >
           {cfg.enabled ? 'On' : 'Off'}
         </button>
@@ -813,7 +817,7 @@ function GuardianSettings() {
                 onClick={() => void save({ auto_allow: on ? cfg.auto_allow.filter((a) => a !== opt) : [...cfg.auto_allow, opt] })}
                 aria-pressed={on}
                 className="px-2 py-1 rounded text-xs cursor-pointer"
-                style={{ background: on ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: on ? '#fff' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
+                style={{ background: on ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: on ? 'var(--color-on-accent)' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
               >
                 {opt}
               </button>
@@ -1052,6 +1056,19 @@ export function SettingsPage() {
   const [ttsBackend, setTtsBackend] = useState<TtsHealth | null>(null);
   const [dashboardBackground, setDashboardBackground] = useState<string>(loadDashboardBackground);
   const [backgroundError, setBackgroundError] = useState('');
+  const [winHud, setWinHud] = useState<'checking' | 'on' | 'off'>('checking');
+  useEffect(() => {
+    if (!/Win/i.test(navigator.platform || navigator.userAgent)) return;
+    let alive = true;
+    const check = () => {
+      fetchNativeHudStatus()
+        .then((st) => { if (alive) setWinHud(st.running && st.remote ? 'on' : 'off'); })
+        .catch(() => { if (alive) setWinHud('off'); });
+    };
+    check();
+    const id = window.setInterval(check, 10000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, []);
   const [voiceEngines, setVoiceEngines] = useState<TtsEngine[]>([]);
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<{ code: string; message: string } | null>(null);
@@ -1936,6 +1953,11 @@ export function SettingsPage() {
                 >
                   <Download size={12} /> Download installer
                 </button>
+                <div className="text-xs mt-2" style={{ color: winHud === 'on' ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>
+                  {winHud === 'checking' ? 'Checking this PC…'
+                    : winHud === 'on' ? 'Installed and running on this PC'
+                    : 'Not detected on this PC (not installed, or not started)'}
+                </div>
               </SettingRow>
             )}
             {/Mac/i.test(navigator.platform || navigator.userAgent) && (
@@ -2348,6 +2370,11 @@ export function SettingsPage() {
             )}
           </Section>
 
+          {/* Speech trace: per opname wat de STT hoorde en welke prompt verstuurd werd */}
+          <Section title="Speech trace">
+            <SttTracePanel />
+          </Section>
+
           {/* Audio devices */}
           <Section title="Audio devices" device>
             <SettingRow label="Microphone" description="Used for voice input and the wake word">
@@ -2449,6 +2476,29 @@ export function SettingsPage() {
           {/* Desktop control (Guardian) */}
           <Section title="Desktop control" device>
             <GuardianSettings />
+          </Section>
+
+          <Section title="Jarvis features" device>
+            {([
+              ['wakePhraseEnabled', 'Wake phrase ("Jarvis")', 'Off by default.'],
+              ['encryptedNotesEnabled', 'Encrypted notes', 'Fernet-encrypted notes.'],
+              ['remindersEnabled', 'Reminders', 'Scheduler with restore after restart.'],
+              ['desktopActionsEnabled', 'Desktop actions', 'Gated by JARVIS_DESKTOP_ENABLED.'],
+              ['weatherEnabled', 'Weather', 'Weather tool.'],
+              ['activityViewEnabled', 'Activity view', 'Log session replies/actions.'],
+            ] as [keyof typeof settings, string, string][]).map(([key, label, desc]) => (
+              <SettingRow key={key} label={label} description={desc}>
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ [key]: !settings[key] } as any)}
+                  aria-pressed={Boolean(settings[key])}
+                  className="px-3 py-1.5 rounded-lg text-xs cursor-pointer"
+                  style={{ background: settings[key] ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: settings[key] ? 'var(--color-on-accent)' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
+                >
+                  {settings[key] ? 'On' : 'Off'}
+                </button>
+              </SettingRow>
+            ))}
           </Section>
 
           {/* Screen control */}

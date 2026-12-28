@@ -30,6 +30,8 @@ BACKEND_DEFAULT_VOICE = {
     "libra": "nina",  # first Libra voice
     "pocket_tts": "daan",
     "piper": "en_GB-alan-medium",
+    "neutts": "amelia",
+    "lfm3_tts": "female",
 }
 
 

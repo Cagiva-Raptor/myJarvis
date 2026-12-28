@@ -223,6 +223,19 @@ def _resolve_app_bundle_id(name: str) -> str | None:
     return None
 
 
+# Namen die de spraakherkenning vaak schrijft zoals ze klinken, met het doel dat geopend moet worden.
+_SPOKEN_ALIASES = {
+    "youtube": "https://www.youtube.com",
+    "ютуб": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "гугл": "https://www.google.com",
+    "сафари": "Safari",
+    "мейл": "Mail",
+    "календарь": "Calendar",
+    "календар": "Calendar",
+}
+
+
 def open_target(target: str) -> None:
     """Open an app by name or a URL/folder path.
 
@@ -234,6 +247,11 @@ def open_target(target: str) -> None:
     if not target:
         raise ValueError("open target is empty")
     low = target.lower()
+    # Spraakherkenning schrijft Engelse namen soms in Cyrillisch ("Ютуб").
+    key = low.strip(" .!?,")
+    if key in _SPOKEN_ALIASES:
+        target = _SPOKEN_ALIASES[key]
+        low = target.lower()
     if low.startswith(("http://", "https://", "mailto:")):
         cmd = ["open", target]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
@@ -294,15 +312,13 @@ def open_target(target: str) -> None:
                     _save_app_aliases(aliases)
                 return
 
-    # 5. Final fallback: treat as path/URL.
-    r = subprocess.run(["open", clean], capture_output=True, text=True, timeout=15)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or "open failed").strip())
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-    if result.returncode != 0:
-        fallback = subprocess.run(["open", target], capture_output=True, text=True, timeout=15)
-        if fallback.returncode != 0:
-            raise RuntimeError((result.stderr or fallback.stderr or "open failed").strip())
+    # 5. Last resort: only a real path may be opened as a file.
+    if "/" in clean or clean.startswith("~"):
+        r = subprocess.run(["open", os.path.expanduser(clean)], capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or "open failed").strip())
+        return
+    raise RuntimeError(f"Geen app of link gevonden voor '{target}'.")
 
 
 def is_password_field_focused() -> bool:

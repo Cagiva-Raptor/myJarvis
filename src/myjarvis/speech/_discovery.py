@@ -9,8 +9,10 @@ if TYPE_CHECKING:
     from myjarvis.core.config import JarvisConfig
     from myjarvis.speech._stubs import SpeechBackend
 
-# Only Parakeet is supported.
+# Ondersteunde spraak-backends. LFM3-Omni is de standaard; Whisper en Parakeet zijn de reserves.
 DISCOVERY_ORDER = [
+    "lfm3",
+    "whisper",
     "parakeet",
 ]
 
@@ -41,21 +43,22 @@ def _create_backend(
 def get_speech_backend(config: "JarvisConfig") -> Optional["SpeechBackend"]:
     """Resolve the speech backend from config.
 
-    Only Parakeet is supported.
+    The configured backend is tried first; the others in DISCOVERY_ORDER are
+    fallbacks, so a missing model never leaves the app without speech input.
     """
     # Trigger registration of built-in backends
     import myjarvis.speech  # noqa: F401
 
-    backend_key = config.speech.backend
+    preferred = config.speech.backend
+    order = [preferred] + [k for k in DISCOVERY_ORDER if k != preferred]
 
-    if backend_key != "parakeet":
-        backend_key = "parakeet"
-
-    backend = _create_backend(backend_key, config)
-    try:
-        if backend is not None and backend.health():
-            return backend
-    except Exception:
-        backend = None
-
-    return backend
+    for key in order:
+        if key not in DISCOVERY_ORDER:
+            continue
+        backend = _create_backend(key, config)
+        try:
+            if backend is not None and backend.health():
+                return backend
+        except Exception:
+            continue
+    return None

@@ -10,16 +10,19 @@ import { AgentsPage } from './pages/AgentsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
 import { LogsPage } from './pages/LogsPage';
 import { ToolsPage } from './pages/ToolsPage';
-import { ServerInfoPage } from './pages/ServerInfoPage';
+import { BehaviorAnalysisPage } from './pages/BehaviorAnalysisPage';
 import { MailPage } from './pages/MailPage';
 import { BrowserPage } from './pages/BrowserPage';
 import { CamerasPage } from './pages/CamerasPage';
 import GlobePage from './pages/GlobePage';
+import ActivityPage from './pages/ActivityPage';
+import { ServerInfoPage } from './pages/ServerInfoPage';
 import { LoginPage } from './pages/LoginPage';
 import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
+import { useWakePhrase } from './hooks/useWakePhrase';
 import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
@@ -53,6 +56,7 @@ export default function App() {
   const savings = useAppStore((s) => s.savings);
   const auth = useAuth();
   const navigate = useNavigate();
+  useWakePhrase();
 
   // Ask the server who is logged in before the first screen is drawn.
   useEffect(() => {
@@ -75,7 +79,12 @@ export default function App() {
       navigate(path);
     };
     window.addEventListener('myjarvis-navigate', onLocalNavigate);
-    return () => window.removeEventListener('myjarvis-navigate', onLocalNavigate);
+    const onWake = () => window.dispatchEvent(new CustomEvent('myjarvis-start-recording'));
+    window.addEventListener('myjarvis-wake', onWake);
+    return () => {
+      window.removeEventListener('myjarvis-navigate', onLocalNavigate);
+      window.removeEventListener('myjarvis-wake', onWake);
+    };
   }, [navigate]);
 
   // Native HUD window: make it large enough for the sign-in screen, then
@@ -285,7 +294,9 @@ export default function App() {
           <Route path="mail" element={<MailPage />} />
         <Route path="browser" element={<BrowserPage />} />
         <Route path="cameras" element={<CamerasPage />} />
+        <Route path="behavior-analysis" element={<BehaviorAnalysisPage />} />
         <Route path="globe" element={<GlobePage />} />
+        <Route path="activity" element={<ActivityPage />} />
         </Route>
       </Routes>
       <Toaster position="bottom-right" />

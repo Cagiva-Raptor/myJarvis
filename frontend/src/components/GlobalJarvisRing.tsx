@@ -467,6 +467,17 @@ export function GlobalJarvisRing() {
             return;
           }
           const flag = localStorage.getItem(UNDOCK_KEY) === '1';
+          // A native HUD (the installed app) can be running even when this
+          // browser did not open it. Then only that one HUD may show.
+          try {
+            const native = await fetchNativeHudStatus();
+            if (native.available && native.running) {
+              setUndockedElsewhere(true);
+              return;
+            }
+          } catch {
+            /* no native helper on this machine */
+          }
           setUndockedElsewhere(flag);
           // Keep the settings toggle in sync with the open HUD. A HUD reload
           // briefly clears the flag and then sets it again; restoring the

@@ -14,6 +14,8 @@ const ENGINE_NAMES: Record<string, string> = {
   openai_tts: 'OpenAI TTS',
   piper: 'Piper',
   cartesia: 'Cartesia',
+  neutts: 'NeuTTS',
+  lfm3_tts: 'LFM3-Omni',
 };
 
 const ENGINE_DEFAULT_VOICES: Record<string, string> = {
@@ -23,6 +25,8 @@ const ENGINE_DEFAULT_VOICES: Record<string, string> = {
   openai_tts: 'onyx',
   piper: 'nl_BE-nathalie-medium',
   cartesia: 'a0e99841-438c-4a64-b679-ae501e7d6091',
+  neutts: 'amelia',
+  lfm3_tts: 'female',
 };
 
 const CARTESIA_DEFAULT_VOICE = 'a0e99841-438c-4a64-b679-ae501e7d6091';

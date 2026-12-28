@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import uuid
@@ -745,6 +746,36 @@ def _handle_agent(
         total_tokens=result.metadata.get("total_tokens", 0),
     )
 
+    # Surface the tools the agent actually ran so non-streaming clients
+    # (and the persisted chat history) keep a real record of those actions.
+    # AgentResult carries ToolResult entries; convert them to the OpenAI
+    # tool_calls shape. Arguments are stored as a dict on ToolResult.metadata.
+    response_tool_calls = None
+    tool_results = getattr(result, "tool_results", None) or []
+    if tool_results:
+        response_tool_calls = []
+        for idx, tool_result in enumerate(tool_results):
+            name = getattr(tool_result, "tool_name", "") or getattr(
+                tool_result, "name", ""
+            )
+            metadata = getattr(tool_result, "metadata", None) or {}
+            arguments = metadata.get("arguments", "")
+            if not isinstance(arguments, str):
+                try:
+                    arguments = json.dumps(arguments)
+                except (TypeError, ValueError):
+                    arguments = json.dumps(str(arguments))
+            if arguments == "" or arguments == "null":
+                arguments = "{}"
+            tc_id = metadata.get("id") or metadata.get("tool_call_id") or f"call_{idx}"
+            response_tool_calls.append(
+                {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments},
+                }
+            )
+
     # Include audio metadata if the agent produced audio (e.g. morning digest)
     audio_meta = None
     audio_path = result.metadata.get("audio_path", "")
@@ -763,6 +794,7 @@ def _handle_agent(
                 message=ChoiceMessage(
                     role="assistant",
                     content=result.content,
+                    tool_calls=response_tool_calls,
                     audio=audio_meta,
                 ),
                 finish_reason="stop",

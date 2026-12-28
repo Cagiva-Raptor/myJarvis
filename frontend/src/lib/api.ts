@@ -534,6 +534,7 @@ export async function transcribeAudio(
   audioBlob: Blob,
   filename = 'recording.webm',
   language?: string,
+  hotwords?: string,
 ): Promise<TranscriptionResult> {
   if (isTauri()) {
     try {
@@ -542,6 +543,7 @@ export async function transcribeAudio(
         audioData: Array.from(new Uint8Array(buffer)),
         filename,
         language: language || null,
+        hotwords: hotwords || null,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -552,6 +554,7 @@ export async function transcribeAudio(
   formData.append('file', audioBlob, filename);
   // Forcing a language keeps short clips from being auto-detected wrong.
   if (language) formData.append('language', language);
+  if (hotwords) formData.append('hotwords', hotwords);
   const res = await apiFetch(`/v1/speech/transcribe`, {
     method: 'POST',
     body: formData,
@@ -2057,9 +2060,29 @@ export const stageInferenceSource = (
 ): Promise<void> => setInferenceSource(src, { pending: true });
 
 /** Fetch the current URL/title of the shared headless browser session. */
-export async function fetchBrowserState(): Promise<{ url: string | null; title: string | null }> {
+export async function fetchBrowserState(): Promise<{ url: string | null; title: string | null; obscura_enabled?: boolean; obscura_url?: string }> {
   const res = await fetch('/v1/browser/state');
   if (!res.ok) throw new Error(`fetchBrowserState failed: ${res.status}`);
+  return res.json();
+}
+
+export async function navigateBrowser(url: string): Promise<{ success: boolean; content?: string; metadata?: Record<string, unknown>; error?: string }> {
+  const res = await fetch('/v1/browser/navigate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  if (!res.ok) throw new Error(`navigateBrowser failed: ${res.status}`);
+  return res.json();
+}
+
+export async function screenshotBrowser(fullPage = true, pageUrl = 'about:blank'): Promise<{ success: boolean; metadata?: Record<string, unknown>; content?: string; error?: string }> {
+  const res = await fetch('/v1/browser/screenshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ full_page: fullPage, url: pageUrl }),
+  });
+  if (!res.ok) throw new Error(`screenshotBrowser failed: ${res.status}`);
   return res.json();
 }
 
@@ -2103,6 +2126,8 @@ export async function openNativeHud(payload: NativeHudOpenRequest): Promise<Nati
 export async function fetchNativeHudStatus(): Promise<{
   available: boolean;
   running: boolean;
+  /** True when the reporting HUD runs on another machine (the Windows PC). */
+  remote?: boolean;
   seq: number;
 }> {
   const res = await apiFetch('/v1/hud/native/status');

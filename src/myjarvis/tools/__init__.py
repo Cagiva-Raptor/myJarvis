@@ -259,3 +259,18 @@ except ImportError:
     pass
 
 __all__ = ["BaseTool", "ToolExecutor", "ToolSpec"]
+
+try:
+    import myjarvis.tools.secrets  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.notes  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import myjarvis.tools.reminders  # noqa: F401
+except ImportError:
+    pass
