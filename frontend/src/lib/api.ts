@@ -513,6 +513,25 @@ export async function fetchTraces(limit: number = 50): Promise<unknown> {
   return res.json();
 }
 
+export interface LoggedAction {
+  ts: number;
+  channel: string;
+  tool: string;
+  args: string;
+  result: string;
+  success: boolean;
+  latency_ms: number | null;
+}
+
+/** The redacted action log: every tool call that Jarvis really ran. */
+export async function fetchActions(limit: number = 100): Promise<LoggedAction[]> {
+  const capped = Math.max(1, Math.min(Math.floor(limit), 500));
+  const res = await apiFetch(`/v1/actions?limit=${capped}`);
+  if (!res.ok) throw new Error(`Failed to load actions: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.actions) ? data.actions : [];
+}
+
 // ---------------------------------------------------------------------------
 // Speech
 // ---------------------------------------------------------------------------
@@ -528,6 +547,45 @@ export interface SpeechHealth {
   available: boolean;
   backend?: string;
   reason?: string;
+}
+
+export interface VoiceIdStatus {
+  active: boolean;
+  enrolled: boolean;
+  model: boolean;
+  enabled?: boolean;
+  lines: string[];
+  threshold: number;
+}
+
+/** Local Voice ID (speaker verification) status of the server. */
+export async function fetchVoiceIdStatus(): Promise<VoiceIdStatus> {
+  const res = await apiFetch('/v1/voice/me');
+  if (!res.ok) throw new Error(`Failed to load Voice ID status: ${res.status}`);
+  return res.json();
+}
+
+/** Upload the owner's clips and save the voiceprint on the server Mac. */
+export async function enrollVoiceId(clips: Blob[]): Promise<void> {
+  const form = new FormData();
+  clips.forEach((clip, i) => form.append(`clip${i}`, clip, `clip${i}.wav`));
+  const res = await apiFetch('/v1/voice/me', { method: 'POST', body: form });
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === 'string' ? body.detail : '';
+    } catch {
+      // keep the status-only message
+    }
+    throw new Error(detail || `Voice enrollment failed: ${res.status}`);
+  }
+}
+
+/** Delete the voiceprint; everyone is heard again. */
+export async function forgetVoiceId(): Promise<void> {
+  const res = await apiFetch('/v1/voice/me', { method: 'DELETE' });
+  if (!res.ok) throw new Error(`Failed to delete the voiceprint: ${res.status}`);
 }
 
 export async function transcribeAudio(

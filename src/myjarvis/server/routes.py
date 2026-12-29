@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from myjarvis.core.paths import get_config_dir
-from myjarvis.core.types import Message, Role, ToolCall
+from myjarvis.core.types import Message, Role, ToolCall, ToolResult
 from myjarvis.server.model_capabilities import is_embed_only_model
 from myjarvis.server.models import (
     ChatCompletionChunk,
@@ -39,6 +39,34 @@ async def client_locality(request: Request) -> dict:
     from myjarvis.server.local_request import is_local_request
 
     return {"local": is_local_request(request)}
+
+
+@router.post("/v1/chat/cancel")
+async def cancel_chat(request: Request) -> dict:
+    """Cancel an in-flight chat request by its client request_id."""
+    from myjarvis.server.cancel import cancel_request
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    request_id = str((body or {}).get("request_id") or "")
+    return {"cancelled": cancel_request(request_id)}
+
+
+def _run_with_cancel(fn, *args, cancel_event=None, **kwargs):
+    """Run *fn* in a worker thread with a cooperative cancel event installed."""
+    from myjarvis.agents.cancellation import reset_cancel_event, set_cancel_event
+
+    token = set_cancel_event(cancel_event)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        reset_cancel_event(token)
+
+
+def _agent_info_sse(info: dict[str, Any]) -> str:
+    return f"event: agent_info\ndata: {json.dumps(info)}\n\n"
 
 
 # One lock per agent instance. A chat request tracks tool calls by temporarily
@@ -201,6 +229,27 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
 
     # Inject memory context into messages before dispatching
     config = getattr(request.app.state, "config", None)
+
+    # Local-first routing: simple prompts and routine tool actions on a cloud
+    # model can be handled by the local Guardian model instead.
+    from myjarvis.server.agent_routing import decide_route
+
+    selected_model = model
+    route = decide_route(engine, model, request_body, config)
+    model = route.model
+    if route.routed:
+        logging.getLogger("myjarvis.server").info(
+            "Guardian-first routing: %s -> %s (%s)",
+            selected_model,
+            model,
+            route.reason,
+        )
+    fallback_model = selected_model if route.routed else None
+    fallback_engine = (
+        _engine_key_for_model(engine, selected_model) or "cloud"
+        if selected_model
+        else "cloud"
+    )
     memory_backend = getattr(request.app.state, "memory_backend", None)
     if (
         config is not None
@@ -343,6 +392,13 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    from myjarvis.server.cancel import register_request, release_request
+
+    cancel_event = threading.Event()
+    request_id = getattr(request_body, "request_id", None)
+    if request_id:
+        register_request(request_id, cancel_event)
+
     if request_body.stream:
         # When the client passes `tools`, stream the model's raw
         # OpenAI-compat function-calling decision directly from the engine
@@ -356,6 +412,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         # to the desktop UI and other stream:true clients (#735). Fall back to
         # direct token streaming when no tool-bearing agent is configured.
         if request_body.tools:
+            release_request(request_id)
             return await _handle_stream_tools(
                 engine,
                 model,
@@ -366,25 +423,48 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 memory_service=getattr(request.app.state, "memory_service", None),
             )
         if use_server_agent:
-            return await _handle_agent_stream(
-                agent,
+            try:
+                return await _handle_agent_stream(
+                    agent,
+                    model,
+                    request_body,
+                    complexity_info,
+                    trace_store=getattr(request.app.state, "trace_store", None),
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                    agent_kind=route.agent,
+                    agent_engine=route.engine,
+                    agent_reason=route.reason,
+                    selected_model=selected_model,
+                    fallback_model=fallback_model,
+                    fallback_engine=fallback_engine,
+                    cancel_event=cancel_event,
+                    request_id=request_id,
+                    guardian_timeout=20.0 if route.routed else None,
+                )
+            except Exception:
+                release_request(request_id)
+                raise
+        try:
+            return await _handle_stream(
+                engine,
                 model,
                 request_body,
                 complexity_info,
                 trace_store=getattr(request.app.state, "trace_store", None),
+                app_config=config,
                 bus=getattr(request.app.state, "bus", None),
                 memory_service=getattr(request.app.state, "memory_service", None),
+                agent_kind=route.agent,
+                agent_engine=route.engine,
+                agent_reason=route.reason,
+                selected_model=selected_model,
+                cancel_event=cancel_event,
+                request_id=request_id,
             )
-        return await _handle_stream(
-            engine,
-            model,
-            request_body,
-            complexity_info,
-            trace_store=getattr(request.app.state, "trace_store", None),
-            app_config=config,
-            bus=getattr(request.app.state, "bus", None),
-            memory_service=getattr(request.app.state, "memory_service", None),
-        )
+        except Exception:
+            release_request(request_id)
+            raise
 
     # Non-streaming: use agent if available, otherwise direct engine call.
     #
@@ -406,27 +486,56 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     # ``engine.generate()``) both make blocking upstream calls; run them in a
     # worker thread so a slow/wedged non-streaming request can't stall the
     # event loop and every other concurrent request with it.
-    if use_server_agent:
-        response = await asyncio.to_thread(
-            _handle_agent,
-            agent,
-            model,
-            request_body,
-            complexity_info,
-            trace_store=getattr(request.app.state, "trace_store", None),
-            bus=getattr(request.app.state, "bus", None),
-        )
-    else:
-        bus = getattr(request.app.state, "bus", None)
-        response = await asyncio.to_thread(
-            _handle_direct,
-            engine,
-            model,
-            request_body,
-            bus=bus,
-            complexity_info=complexity_info,
-            app_config=config,
-        )
+    try:
+        if use_server_agent:
+            try:
+                response = await asyncio.to_thread(
+                    _run_with_cancel,
+                    _handle_agent,
+                    agent,
+                    model,
+                    request_body,
+                    complexity_info,
+                    trace_store=getattr(request.app.state, "trace_store", None),
+                    bus=getattr(request.app.state, "bus", None),
+                    cancel_event=cancel_event,
+                )
+            except Exception as exc:
+                if route.routed and fallback_model and model != fallback_model:
+                    logging.getLogger("myjarvis.server").warning(
+                        "Guardian model %s failed (%s); falling back to %s",
+                        model,
+                        exc,
+                        fallback_model,
+                    )
+                    cancel_event.set()
+                    model = fallback_model
+                    response = await asyncio.to_thread(
+                        _run_with_cancel,
+                        _handle_agent,
+                        agent,
+                        model,
+                        request_body,
+                        complexity_info,
+                        trace_store=getattr(request.app.state, "trace_store", None),
+                        bus=getattr(request.app.state, "bus", None),
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    raise
+        else:
+            bus = getattr(request.app.state, "bus", None)
+            response = await asyncio.to_thread(
+                _handle_direct,
+                engine,
+                model,
+                request_body,
+                bus=bus,
+                complexity_info=complexity_info,
+                app_config=config,
+            )
+    finally:
+        release_request(request_id)
 
     # Hand the completed exchange to the background memory service.
     _remember_exchange(
@@ -814,6 +923,15 @@ async def _handle_agent_stream(
     trace_store=None,
     bus=None,
     memory_service=None,
+    agent_kind: str = "cloud",
+    agent_engine: str = "",
+    agent_reason: str = "",
+    selected_model: str | None = None,
+    fallback_model: str | None = None,
+    fallback_engine: str = "",
+    cancel_event: threading.Event | None = None,
+    request_id: str | None = None,
+    guardian_timeout: float | None = None,
 ):
     """Run the configured agent and return its result as an SSE response.
 
@@ -822,6 +940,11 @@ async def _handle_agent_stream(
     keeps ``stream:true`` clients (including the desktop UI) on the same agent
     and configured toolkit as non-streaming requests instead of bypassing the
     agent and silently dropping server-side tools.
+
+    The stream starts with an ``agent_info`` event naming the actual agent
+    (cloud or local Guardian) and model.  Cancelling the request (Stop button,
+    Escape, or client disconnect) sets ``cancel_event``; the agent loop and tool
+    executor stop at the next safe point and the SSE stream files ``[DONE]``.
 
     Requests that explicitly supply OpenAI ``tools`` continue to use
     ``_handle_stream_tools`` so their raw tool-call deltas are preserved.
@@ -833,168 +956,346 @@ async def _handle_agent_stream(
             query_text = message.content
             break
 
-    async def generate():
-        first_chunk = ChatCompletionChunk(
-            id=chunk_id,
-            model=model,
-            choices=[StreamChoice(delta=DeltaMessage(role="assistant"))],
-        )
-        yield f"data: {first_chunk.model_dump_json()}\n\n"
+    active_model = model
+    active_kind = agent_kind
+    active_engine = agent_engine or agent_kind
+    active_reason = agent_reason
+    active_selected = selected_model or model
 
-        # Mirror the agent's tool executions as SSE events while its
-        # synchronous loop runs in a worker thread. Without them the UI never
-        # learns what the agent ran, so the client cannot send that record
-        # back on later turns and the model ends up denying real actions.
+    async def generate():
+        nonlocal active_model, active_kind, active_engine, active_reason
         import json as _json
         import queue as _queue
         import time as _time
 
-        tool_events: "_queue.Queue[dict]" = _queue.Queue()
-        executor = getattr(agent, "_executor", None)
-        original_execute = getattr(executor, "execute", None)
-        tracking = executor is not None and callable(original_execute)
+        from myjarvis.agents.cancellation import reset_cancel_event, set_cancel_event
+        from myjarvis.server.cancel import release_request
 
-        def _tracked_execute(tool_call):
-            tool_name = getattr(tool_call, "name", "")
-            raw_args = getattr(tool_call, "arguments", "")
-            try:
-                parsed_args = (
-                    _json.loads(raw_args) if isinstance(raw_args, str) and raw_args else {}
-                )
-            except (TypeError, ValueError):
-                parsed_args = {"raw": raw_args}
-            tool_events.put(
-                {"type": "start", "tool": tool_name, "arguments": parsed_args}
+        completed = False
+        try:
+            first_chunk = ChatCompletionChunk(
+                id=chunk_id,
+                model=active_model,
+                choices=[StreamChoice(delta=DeltaMessage(role="assistant"))],
             )
-            started = _time.monotonic()
-            try:
-                result = original_execute(tool_call)
-            except Exception as tool_exc:
-                tool_events.put(
-                    {
+            first_dict = _json.loads(first_chunk.model_dump_json())
+            first_dict["telemetry"] = {
+                "engine": active_engine,
+                "model": active_model,
+                "agent": active_kind,
+            }
+            yield f"data: {_json.dumps(first_dict)}\n\n"
+            yield _agent_info_sse(
+                {
+                    "agent": active_kind,
+                    "label": "Guardian agent" if active_kind == "guardian" else "Cloud agent",
+                    "model": active_model,
+                    "engine": active_engine,
+                    "reason": active_reason,
+                    "selected_model": active_selected,
+                    "routed": active_kind != "cloud" or active_model != active_selected,
+                }
+            )
+
+            attempt = 0
+            response = None
+            while response is None:
+                attempt += 1
+                # Mirror the agent's tool executions as SSE events while its
+                # synchronous loop runs in a worker thread. Without them the
+                # UI never learns what the agent ran, so the client cannot
+                # send that record back on later turns and the model ends up
+                # denying real actions.
+                tool_events: "_queue.Queue[dict]" = _queue.Queue()
+                executor = getattr(agent, "_executor", None)
+                original_execute = getattr(executor, "execute", None)
+                tracking = executor is not None and callable(original_execute)
+
+                def _tracked_execute(tool_call):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return ToolResult(
+                            tool_name=getattr(tool_call, "name", ""),
+                            content="Cancelled by user.",
+                            success=False,
+                        )
+                    tool_name = getattr(tool_call, "name", "")
+                    raw_args = getattr(tool_call, "arguments", "")
+                    logging.getLogger("myjarvis.server").info(
+                        "Tool start: %s args=%s", tool_name, str(raw_args)[:200]
+                    )
+                    try:
+                        parsed_args = (
+                            _json.loads(raw_args)
+                            if isinstance(raw_args, str) and raw_args
+                            else {}
+                        )
+                    except (TypeError, ValueError):
+                        parsed_args = {"raw": raw_args}
+                    tool_events.put(
+                        {"type": "start", "tool": tool_name, "arguments": parsed_args}
+                    )
+                    started = _time.monotonic()
+                    try:
+                        result = original_execute(tool_call)
+                    except Exception as tool_exc:
+                        tool_events.put(
+                            {
+                                "type": "end",
+                                "tool": tool_name,
+                                "success": False,
+                                "latency": (_time.monotonic() - started) * 1000,
+                                "result": f"Error: {tool_exc}",
+                            }
+                        )
+                        raise
+                    end_event = {
                         "type": "end",
                         "tool": tool_name,
-                        "success": False,
+                        "success": bool(getattr(result, "success", False)),
                         "latency": (_time.monotonic() - started) * 1000,
-                        "result": f"Error: {tool_exc}",
+                        "result": (getattr(result, "content", "") or "")[:4000],
                     }
-                )
-                raise
-            end_event = {
-                "type": "end",
-                "tool": tool_name,
-                "success": bool(getattr(result, "success", False)),
-                "latency": (_time.monotonic() - started) * 1000,
-                "result": (getattr(result, "content", "") or "")[:4000],
-            }
-            metadata = getattr(result, "metadata", None)
-            if isinstance(metadata, dict) and metadata.get("audio_url"):
-                end_event["audio_url"] = metadata["audio_url"]
-            tool_events.put(end_event)
-            return result
+                    metadata = getattr(result, "metadata", None)
+                    if isinstance(metadata, dict) and metadata.get("audio_url"):
+                        end_event["audio_url"] = metadata["audio_url"]
+                    tool_events.put(end_event)
+                    return result
 
-        def _run_agent() -> Any:
-            """Run the agent with this request's tool events installed.
+                def _run_agent(model_for_run=active_model) -> Any:
+                    """Run the agent with this request's tool events installed.
 
-            The whole install-run-restore cycle holds the agent's tracking
-            lock, so a second request waits instead of swapping the wrapper
-            under the first one. The wrapper is restored before the lock is
-            released.
-            """
-            with _agent_tracking_lock(agent):
-                if not tracking:
-                    return _handle_agent(
-                        agent,
-                        model,
-                        req,
-                        complexity_info,
-                        trace_store=trace_store,
-                        bus=bus,
-                    )
-                executor.execute = _tracked_execute
+                    The whole install-run-restore cycle holds the agent's
+                    tracking lock, so a second request waits instead of swapping
+                    the wrapper under the first one. The wrapper is restored
+                    before the lock is released.
+                    """
+                    token = set_cancel_event(cancel_event)
+                    try:
+                        with _agent_tracking_lock(agent):
+                            if not tracking:
+                                return _handle_agent(
+                                    agent,
+                                    model_for_run,
+                                    req,
+                                    complexity_info,
+                                    trace_store=trace_store,
+                                    bus=bus,
+                                )
+                            executor.execute = _tracked_execute
+                            try:
+                                return _handle_agent(
+                                    agent,
+                                    model_for_run,
+                                    req,
+                                    complexity_info,
+                                    trace_store=trace_store,
+                                    bus=bus,
+                                )
+                            finally:
+                                executor.execute = original_execute
+                    finally:
+                        reset_cancel_event(token)
+
                 try:
-                    return _handle_agent(
-                        agent,
-                        model,
-                        req,
-                        complexity_info,
-                        trace_store=trace_store,
-                        bus=bus,
-                    )
-                finally:
-                    executor.execute = original_execute
+                    guardian_deadline = None
+                    if (
+                        guardian_timeout
+                        and active_kind == "guardian"
+                        and fallback_model
+                        and active_model != fallback_model
+                    ):
+                        guardian_deadline = _time.monotonic() + float(guardian_timeout)
+                    agent_task = asyncio.create_task(asyncio.to_thread(_run_agent))
+                    cancelled = False
+                    fallback_triggered = False
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled = True
+                            break
+                        if guardian_deadline is not None and _time.monotonic() >= guardian_deadline:
+                            logging.getLogger("myjarvis.server").warning(
+                                "Guardian timed out after %s s; falling back to %s",
+                                guardian_timeout,
+                                fallback_model,
+                            )
+                            if cancel_event is not None:
+                                cancel_event.set()
+                            agent_task.cancel()
+                            try:
+                                await agent_task
+                            except BaseException:  # noqa: BLE001
+                                pass
+                            if fallback_model and active_model != fallback_model and attempt == 1:
+                                active_model = fallback_model
+                                active_kind = "cloud"
+                                active_engine = fallback_engine or "cloud"
+                                active_reason = "Guardian te langzaam — teruggevallen op cloud"
+                                guardian_deadline = None
+                                yield _agent_info_sse(
+                                    {
+                                        "agent": active_kind,
+                                        "label": "Cloud agent",
+                                        "model": active_model,
+                                        "engine": active_engine,
+                                        "reason": active_reason,
+                                        "selected_model": active_selected,
+                                        "routed": False,
+                                    }
+                                )
+                                fallback_triggered = True
+                                break
+                            # No fallback available: report and stop.
+                            error_chunk = ChatCompletionChunk(
+                                id=chunk_id,
+                                model=active_model,
+                                choices=[
+                                    StreamChoice(
+                                        delta=DeltaMessage(
+                                            content="Sorry, the local model took too long.",
+                                        ),
+                                        finish_reason="stop",
+                                    )
+                                ],
+                            )
+                            yield f"data: {error_chunk.model_dump_json()}\n\n"
+                            yield "data: [DONE]\n\n"
+                            completed = True
+                            return
+                        if agent_task.done() and tool_events.empty():
+                            break
+                        try:
+                            event = await asyncio.to_thread(
+                                tool_events.get, True, 0.1
+                            )
+                        except _queue.Empty:
+                            continue
+                        event_name = (
+                            "tool_call_start"
+                            if event["type"] == "start"
+                            else "tool_call_end"
+                        )
+                        payload = _json.dumps(
+                            {
+                                key: value
+                                for key, value in event.items()
+                                if key != "type"
+                            }
+                        )
+                        yield f"event: {event_name}\ndata: {payload}\n\n"
+                    if fallback_triggered:
+                        continue
+                    if cancelled:
+                        def _consume_done(task):
+                            try:
+                                if not task.cancelled():
+                                    task.exception()
+                            except Exception:
+                                pass
 
-        try:
-            agent_task = asyncio.create_task(asyncio.to_thread(_run_agent))
-            while True:
-                if agent_task.done() and tool_events.empty():
-                    break
-                try:
-                    event = await asyncio.to_thread(tool_events.get, True, 0.1)
-                except _queue.Empty:
-                    continue
-                event_name = (
-                    "tool_call_start" if event["type"] == "start" else "tool_call_end"
+                        agent_task.add_done_callback(_consume_done)
+                        yield "data: [DONE]\n\n"
+                        completed = True
+                        return
+                    response = await agent_task
+                except Exception as exc:
+                    if cancel_event is not None and cancel_event.is_set():
+                        yield "data: [DONE]\n\n"
+                        completed = True
+                        return
+                    if (
+                        fallback_model
+                        and active_model != fallback_model
+                        and attempt == 1
+                    ):
+                        logging.getLogger("myjarvis.server").warning(
+                            "Guardian model %s failed (%s); falling back to %s",
+                            active_model,
+                            exc,
+                            fallback_model,
+                        )
+                        active_model = fallback_model
+                        active_kind = "cloud"
+                        active_engine = fallback_engine or "cloud"
+                        active_reason = (
+                            "Guardian niet bereikbaar — teruggevallen op cloud"
+                        )
+                        yield _agent_info_sse(
+                            {
+                                "agent": active_kind,
+                                "label": "Cloud agent",
+                                "model": active_model,
+                                "engine": active_engine,
+                                "reason": active_reason,
+                                "selected_model": active_selected,
+                                "routed": False,
+                            }
+                        )
+                        continue
+                    logging.getLogger("myjarvis.server").error(
+                        "Agent stream error: %s",
+                        exc,
+                        exc_info=True,
+                    )
+                    error_chunk = ChatCompletionChunk(
+                        id=chunk_id,
+                        model=active_model,
+                        choices=[
+                            StreamChoice(
+                                delta=DeltaMessage(
+                                    content=f"Sorry, an error occurred: {exc}",
+                                ),
+                                finish_reason="stop",
+                            )
+                        ],
+                    )
+                    yield f"data: {error_chunk.model_dump_json()}\n\n"
+                    yield "data: [DONE]\n\n"
+                    completed = True
+                    return
+
+            content = _response_content(response)
+            if content:
+                content_chunk = ChatCompletionChunk(
+                    id=chunk_id,
+                    model=active_model,
+                    choices=[StreamChoice(delta=DeltaMessage(content=content))],
                 )
-                payload = _json.dumps(
-                    {key: value for key, value in event.items() if key != "type"}
-                )
-                yield f"event: {event_name}\ndata: {payload}\n\n"
-            response = await agent_task
-        except Exception as exc:
-            logging.getLogger("myjarvis.server").error(
-                "Agent stream error: %s",
-                exc,
-                exc_info=True,
-            )
-            error_chunk = ChatCompletionChunk(
+                yield f"data: {content_chunk.model_dump_json()}\n\n"
+
+            finish_chunk = ChatCompletionChunk(
                 id=chunk_id,
-                model=model,
+                model=active_model,
                 choices=[
-                    StreamChoice(
-                        delta=DeltaMessage(
-                            content=f"Sorry, an error occurred: {exc}",
-                        ),
-                        finish_reason="stop",
-                    )
+                    StreamChoice(delta=DeltaMessage(), finish_reason="stop"),
                 ],
             )
-            yield f"data: {error_chunk.model_dump_json()}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-
-        content = _response_content(response)
-        if content:
-            content_chunk = ChatCompletionChunk(
-                id=chunk_id,
-                model=model,
-                choices=[StreamChoice(delta=DeltaMessage(content=content))],
+            finish_data = _json.loads(finish_chunk.model_dump_json())
+            finish_data["usage"] = response.usage.model_dump()
+            finish_data.setdefault("telemetry", {})
+            finish_data["telemetry"].update(
+                {
+                    "engine": active_engine,
+                    "model": active_model,
+                    "agent": active_kind,
+                }
             )
-            yield f"data: {content_chunk.model_dump_json()}\n\n"
+            if complexity_info is not None:
+                finish_data["complexity"] = complexity_info.model_dump()
+            yield f"data: {_json.dumps(finish_data)}\n\n"
 
-        import json as _json
-
-        finish_chunk = ChatCompletionChunk(
-            id=chunk_id,
-            model=model,
-            choices=[
-                StreamChoice(delta=DeltaMessage(), finish_reason="stop"),
-            ],
-        )
-        finish_data = _json.loads(finish_chunk.model_dump_json())
-        finish_data["usage"] = response.usage.model_dump()
-        if complexity_info is not None:
-            finish_data["complexity"] = complexity_info.model_dump()
-        yield f"data: {_json.dumps(finish_data)}\n\n"
-
-        _record_completed_exchange(
-            memory_service,
-            query_text,
-            content,
-            bus=bus,
-            source="server.chat.stream",
-        )
-        yield "data: [DONE]\n\n"
+            _record_completed_exchange(
+                memory_service,
+                query_text,
+                content,
+                bus=bus,
+                source="server.chat.stream",
+            )
+            yield "data: [DONE]\n\n"
+            completed = True
+        finally:
+            if not completed and cancel_event is not None:
+                cancel_event.set()
+            release_request(request_id)
 
     return StreamingResponse(
         generate(),
@@ -1143,6 +1444,12 @@ async def _handle_stream(
     app_config=None,
     bus=None,
     memory_service=None,
+    agent_kind: str = "cloud",
+    agent_engine: str = "",
+    agent_reason: str = "",
+    selected_model: str | None = None,
+    cancel_event: threading.Event | None = None,
+    request_id: str | None = None,
 ):
     """Stream response using SSE format.
 
@@ -1153,6 +1460,8 @@ async def _handle_stream(
     """
     import time
 
+    from myjarvis.server.agent_routing import classify_agent
+    from myjarvis.server.cancel import release_request
     from myjarvis.server.cloud_router import stream_cloud, stream_local
 
     messages = _to_messages(req.messages)
@@ -1174,184 +1483,232 @@ async def _handle_stream(
     )
 
     async def generate():
+        import json as _json
+
         started_at = time.time()
         full_content = ""
         # Start with the configured route, then correct it below if the
         # MultiEngine safety path deliberately bypasses that route.
         actual_telemetry_engine = telemetry_engine
-        # Send role chunk first
-        first_chunk = ChatCompletionChunk(
-            id=chunk_id,
-            model=model,
-            choices=[
-                StreamChoice(
-                    delta=DeltaMessage(role="assistant"),
-                )
-            ],
-        )
-        yield f"data: {first_chunk.model_dump_json()}\n\n"
-
-        def _iter_for(candidate: str):
-            """Pick the token source for one model: cloud API or local engine."""
-            if _uses_direct_cloud_router(engine, candidate):
-                return stream_cloud(
-                    candidate, messages, req.temperature, req.max_tokens
-                )
-            _use_local_fallback = False
-            try:
-                from myjarvis.engine.multi import MultiEngine
-
-                _inner = getattr(engine, "_inner", engine)
-                if isinstance(_inner, MultiEngine):
-                    _routed = _inner._engine_for(candidate)
-                    if _routed is not None and getattr(_routed, "is_cloud", False):
-                        _use_local_fallback = True
-            except Exception:
-                pass
-            if _use_local_fallback:
-                return stream_local(
-                    candidate, messages, req.temperature, req.max_tokens
-                )
-            return engine.stream(
-                messages,
-                model=candidate,
-                temperature=req.temperature,
-                max_tokens=req.max_tokens,
-            )
-
+        active_agent = agent_kind
+        completed = False
         try:
-            # Model ladder: try the chosen model, then the configured
-            # fallbacks, as long as no text has been sent to the user yet.
-            from myjarvis.core.model_ladder import model_ladder
-
-            ladder = model_ladder(app_config, model)
-            for candidate in ladder:
-                if _uses_direct_cloud_router(engine, candidate):
-                    actual_telemetry_engine = telemetry_engine
-                elif candidate == model and use_cloud:
-                    actual_telemetry_engine = telemetry_engine
-                else:
-                    # The MultiEngine safety path may deliberately bypass a
-                    # cloud-routed model to the local engine; report that as
-                    # "ollama" so telemetry follows the backend that produced
-                    # the tokens.
-                    _local_fallback = False
-                    try:
-                        from myjarvis.engine.multi import MultiEngine
-
-                        _inner = getattr(engine, "_inner", engine)
-                        if isinstance(_inner, MultiEngine):
-                            _routed = _inner._engine_for(candidate)
-                            if _routed is not None and getattr(
-                                _routed, "is_cloud", False
-                            ):
-                                _local_fallback = True
-                    except Exception:
-                        pass
-                    if _local_fallback:
-                        actual_telemetry_engine = "ollama"
-                    else:
-                        actual_telemetry_engine = (
-                            _engine_key_for_model(engine, candidate) or "ollama"
-                        )
-                try:
-                    async for token in _iter_for(candidate):
-                        full_content += token
-                        chunk = ChatCompletionChunk(
-                            id=chunk_id,
-                            model=model,
-                            choices=[
-                                StreamChoice(
-                                    delta=DeltaMessage(content=token),
-                                )
-                            ],
-                        )
-                        yield f"data: {chunk.model_dump_json()}\n\n"
-                    break
-                except Exception as ladder_exc:
-                    if full_content or candidate == ladder[-1]:
-                        raise
-                    logging.getLogger("myjarvis.server").warning(
-                        "Model %s failed (%s); trying the next fallback",
-                        candidate,
-                        ladder_exc,
-                    )
-        except Exception as exc:
-            # Surface errors as a content chunk so the frontend can
-            # display them instead of silently failing.
-            import logging
-
-            logging.getLogger("myjarvis.server").error(
-                "Stream error: %s",
-                exc,
-                exc_info=True,
-            )
-            error_chunk = ChatCompletionChunk(
+            first_chunk = ChatCompletionChunk(
                 id=chunk_id,
                 model=model,
                 choices=[
                     StreamChoice(
-                        delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
-                        ),
+                        delta=DeltaMessage(role="assistant"),
+                    )
+                ],
+            )
+            first_dict = _json.loads(first_chunk.model_dump_json())
+            first_dict["telemetry"] = {
+                "engine": telemetry_engine,
+                "model": model,
+                "agent": agent_kind,
+            }
+            yield f"data: {_json.dumps(first_dict)}\n\n"
+            yield _agent_info_sse(
+                {
+                    "agent": agent_kind,
+                    "label": "Guardian agent" if agent_kind == "guardian" else "Cloud agent",
+                    "model": model,
+                    "engine": agent_engine or telemetry_engine,
+                    "reason": agent_reason,
+                    "selected_model": selected_model or model,
+                    "routed": bool(selected_model and selected_model != model),
+                }
+            )
+
+            def _iter_for(candidate: str):
+                """Pick the token source for one model: cloud API or local engine."""
+                if _uses_direct_cloud_router(engine, candidate):
+                    return stream_cloud(
+                        candidate, messages, req.temperature, req.max_tokens
+                    )
+                _use_local_fallback = False
+                try:
+                    from myjarvis.engine.multi import MultiEngine
+
+                    _inner = getattr(engine, "_inner", engine)
+                    if isinstance(_inner, MultiEngine):
+                        _routed = _inner._engine_for(candidate)
+                        if _routed is not None and getattr(_routed, "is_cloud", False):
+                            _use_local_fallback = True
+                except Exception:
+                    pass
+                if _use_local_fallback:
+                    return stream_local(
+                        candidate, messages, req.temperature, req.max_tokens
+                    )
+                return engine.stream(
+                    messages,
+                    model=candidate,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                )
+
+            cancelled = False
+            try:
+                # Model ladder: try the chosen model, then the configured
+                # fallbacks, as long as no text has been sent to the user yet.
+                from myjarvis.core.model_ladder import model_ladder
+
+                ladder = model_ladder(app_config, model)
+                for candidate in ladder:
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        break
+                    if _uses_direct_cloud_router(engine, candidate):
+                        actual_telemetry_engine = telemetry_engine
+                    elif candidate == model and use_cloud:
+                        actual_telemetry_engine = telemetry_engine
+                    else:
+                        # The MultiEngine safety path may deliberately bypass a
+                        # cloud-routed model to the local engine; report that as
+                        # "ollama" so telemetry follows the backend that produced
+                        # the tokens.
+                        _local_fallback = False
+                        try:
+                            from myjarvis.engine.multi import MultiEngine
+
+                            _inner = getattr(engine, "_inner", engine)
+                            if isinstance(_inner, MultiEngine):
+                                _routed = _inner._engine_for(candidate)
+                                if _routed is not None and getattr(
+                                    _routed, "is_cloud", False
+                                ):
+                                    _local_fallback = True
+                        except Exception:
+                            pass
+                        if _local_fallback:
+                            actual_telemetry_engine = "ollama"
+                        else:
+                            actual_telemetry_engine = (
+                                _engine_key_for_model(engine, candidate) or "ollama"
+                            )
+                    active_agent = classify_agent(
+                        actual_telemetry_engine,
+                        candidate,
+                        direct_cloud=use_cloud,
+                    )
+                    try:
+                        async for token in _iter_for(candidate):
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled = True
+                                break
+                            full_content += token
+                            chunk = ChatCompletionChunk(
+                                id=chunk_id,
+                                model=model,
+                                choices=[
+                                    StreamChoice(
+                                        delta=DeltaMessage(content=token),
+                                    )
+                                ],
+                            )
+                            yield f"data: {chunk.model_dump_json()}\n\n"
+                        if cancelled:
+                            break
+                        break
+                    except Exception as ladder_exc:
+                        if full_content or candidate == ladder[-1]:
+                            raise
+                        logging.getLogger("myjarvis.server").warning(
+                            "Model %s failed (%s); trying the next fallback",
+                            candidate,
+                            ladder_exc,
+                        )
+            except Exception as exc:
+                # Surface errors as a content chunk so the frontend can
+                # display them instead of silently failing.
+                logging.getLogger("myjarvis.server").error(
+                    "Stream error: %s",
+                    exc,
+                    exc_info=True,
+                )
+                error_chunk = ChatCompletionChunk(
+                    id=chunk_id,
+                    model=model,
+                    choices=[
+                        StreamChoice(
+                            delta=DeltaMessage(
+                                content=f"\n\nError during generation: {exc}",
+                            ),
+                            finish_reason="stop",
+                        )
+                    ],
+                )
+                yield f"data: {error_chunk.model_dump_json()}\n\n"
+                yield "data: [DONE]\n\n"
+                completed = True
+                return
+
+            if cancelled:
+                yield "data: [DONE]\n\n"
+                completed = True
+                return
+
+            # Record a trace for the completed stream (best-effort; never breaks
+            # the response). Mirrors the agent path so streamed chats also
+            # populate traces.db.
+            if trace_store is not None and full_content:
+                from myjarvis.traces.collector import record_response_trace
+
+                record_response_trace(
+                    trace_store,
+                    query=query_text,
+                    result=full_content,
+                    model=model,
+                    engine=actual_telemetry_engine,
+                    started_at=started_at,
+                    ended_at=time.time(),
+                )
+
+            if full_content:
+                _record_completed_exchange(
+                    memory_service,
+                    query_text,
+                    full_content,
+                    bus=bus,
+                    source="server.chat.stream",
+                )
+
+            # Send finish chunk with usage data if available
+            finish_data = ChatCompletionChunk(
+                id=chunk_id,
+                model=model,
+                choices=[
+                    StreamChoice(
+                        delta=DeltaMessage(),
                         finish_reason="stop",
                     )
                 ],
             )
-            yield f"data: {error_chunk.model_dump_json()}\n\n"
+            finish_dict = _json.loads(finish_data.model_dump_json())
+
+            # Tag the finish chunk with the backend that actually yielded tokens,
+            # including the explicit local fallback around a stale MultiEngine map.
+            finish_dict.setdefault("telemetry", {})
+            finish_dict["telemetry"].update(
+                {
+                    "engine": actual_telemetry_engine,
+                    "model": model,
+                    "agent": active_agent,
+                }
+            )
+
+            if complexity_info is not None:
+                finish_dict["complexity"] = complexity_info.model_dump()
+
+            yield f"data: {_json.dumps(finish_dict)}\n\n"
             yield "data: [DONE]\n\n"
-            return
-
-        # Record a trace for the completed stream (best-effort; never breaks
-        # the response). Mirrors the agent path so streamed chats also
-        # populate traces.db.
-        if trace_store is not None and full_content:
-            from myjarvis.traces.collector import record_response_trace
-
-            record_response_trace(
-                trace_store,
-                query=query_text,
-                result=full_content,
-                model=model,
-                engine=actual_telemetry_engine,
-                started_at=started_at,
-                ended_at=time.time(),
-            )
-
-        if full_content:
-            _record_completed_exchange(
-                memory_service,
-                query_text,
-                full_content,
-                bus=bus,
-                source="server.chat.stream",
-            )
-
-        # Send finish chunk with usage data if available
-        import json as _json
-
-        finish_data = ChatCompletionChunk(
-            id=chunk_id,
-            model=model,
-            choices=[
-                StreamChoice(
-                    delta=DeltaMessage(),
-                    finish_reason="stop",
-                )
-            ],
-        )
-        finish_dict = _json.loads(finish_data.model_dump_json())
-
-        # Tag the finish chunk with the backend that actually yielded tokens,
-        # including the explicit local fallback around a stale MultiEngine map.
-        finish_dict.setdefault("telemetry", {})
-        finish_dict["telemetry"]["engine"] = actual_telemetry_engine
-
-        if complexity_info is not None:
-            finish_dict["complexity"] = complexity_info.model_dump()
-
-        yield f"data: {_json.dumps(finish_dict)}\n\n"
-        yield "data: [DONE]\n\n"
+            completed = True
+        finally:
+            if not completed and cancel_event is not None:
+                cancel_event.set()
+            release_request(request_id)
 
     return StreamingResponse(
         generate(),

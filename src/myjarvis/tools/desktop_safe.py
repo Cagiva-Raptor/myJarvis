@@ -139,6 +139,13 @@ class DesktopSafeTool(BaseTool):
         if not _desktop_enabled():
             return ToolResult(tool_name="desktop_safe", content="Desktop actions disabled (JARVIS_DESKTOP_ENABLED=false).", success=False)
 
+        # Risky actions (send, post, delete, pay, install) always ask the user,
+        # never auto-allow them through the confirmation window or the judge.
+        from myjarvis.screen import pilot_rules
+
+        if pilot_rules.is_risky(f"{action} {params.get('text', '')}"):
+            return _queue_for_approval(action, params)
+
         # 45-second one-time confirmation window.
         if _recently_confirmed():
             result = DesktopControlTool().execute(**params)

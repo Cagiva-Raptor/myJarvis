@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router';
 import { Send, Square, Paperclip, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
-import { streamChat, streamResearch } from '../../lib/sse';
+import { cancelChatRequest, streamChat, streamResearch } from '../../lib/sse';
+import { STOP_STREAM_EVENT } from '../../lib/stop-stream';
 import { fetchSavings, getBase, apiFetch, isTauri } from '../../lib/api';
 
 let localityCache: Promise<boolean> | null = null;
@@ -19,6 +20,8 @@ function isLocalClient(): Promise<boolean> {
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
+  agentLabel,
+  classifyAgent,
   engineFromCompletionChunk,
   resolveChatEngine,
 } from '../../lib/chat-telemetry';
@@ -172,6 +175,7 @@ export function InputArea() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Tracks whether the text being sent came from the microphone, so the reply
   // can be spoken automatically without a separate setting.
@@ -283,6 +287,9 @@ export function InputArea() {
   useEffect(() => {
     if (prevModelRef.current !== selectedModel && streamState.isStreaming) {
       abortRef.current?.abort();
+      const requestId = activeRequestIdRef.current;
+      if (requestId) void cancelChatRequest(requestId);
+      activeRequestIdRef.current = null;
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
@@ -337,6 +344,11 @@ export function InputArea() {
 
   const stopStreaming = useCallback(() => {
     abortRef.current?.abort();
+    // Tell the server to stop the agent loop/tool execution too, not only
+    // this browser stream.
+    const requestId = activeRequestIdRef.current;
+    if (requestId) void cancelChatRequest(requestId);
+    activeRequestIdRef.current = null;
     // Also silence the narrator: a stopped reply must not speak on.
     stopAllSpeech();
     if (timerRef.current) {
@@ -344,7 +356,34 @@ export function InputArea() {
       timerRef.current = null;
     }
     resetStream();
+    useAppStore.getState().addLogEntry({
+      timestamp: Date.now(),
+      level: 'warn',
+      category: 'chat',
+      message: 'Prompt onderbroken door gebruiker',
+    });
   }, [resetStream]);
+
+  // Stop button in the processing panel dispatches this event.
+  useEffect(() => {
+    const handler = () => {
+      if (useAppStore.getState().streamState.isStreaming) stopStreaming();
+    };
+    window.addEventListener(STOP_STREAM_EVENT, handler);
+    return () => window.removeEventListener(STOP_STREAM_EVENT, handler);
+  }, [stopStreaming]);
+
+  // Escape interrupts the running prompt.
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isCurrentChatStreaming) {
+        e.preventDefault();
+        stopStreaming();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [isCurrentChatStreaming, stopStreaming]);
 
   const emergencyStopped = useAppStore((s) => s.emergencyStopped);
   const setEmergencyStopped = useAppStore((s) => s.setEmergencyStopped);
@@ -581,11 +620,15 @@ export function InputArea() {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const requestId = generateId();
+    activeRequestIdRef.current = requestId;
 
     let accumulatedContent = '';
     let usage: TokenUsage | undefined;
     let complexity: { score: number; tier: string; suggested_max_tokens: number } | undefined;
     let routedEngine: string | undefined;
+    let routedModel: string | undefined;
+    let activeAgentKind: 'cloud' | 'guardian' = 'cloud';
     const toolCalls: ToolCallInfo[] = [];
     const researchTraces: ResearchSearchTrace[] = [];
     const researchSourcesByRef = new Map<number, ResearchSource>();
@@ -594,6 +637,9 @@ export function InputArea() {
     let lastFlush = 0;
     let ttftMs: number | undefined;
 
+    const initialEngine = useAppStore.getState().serverInfo?.engine;
+    const initialAgent = classifyAgent({ engine: initialEngine, model: selectedModel }) ?? 'cloud';
+    activeAgentKind = initialAgent;
     setStreamState({
       conversationId: convId,
       isStreaming: true,
@@ -601,11 +647,17 @@ export function InputArea() {
       elapsedMs: 0,
       activeToolCalls: [],
       content: '',
+      agent: initialAgent,
+      activeModel: selectedModel,
+      activeEngine: initialEngine,
+      agentReason: undefined,
+      requestId,
     });
     useAppStore.getState().addLogEntry({
       timestamp: Date.now(),
       level: 'info',
       category: 'chat',
+      agent: activeAgentKind,
       message: deepResearch
         ? `Research: "${content.slice(0, 80)}${content.length > 80 ? '...' : ''}"`
         : `Request: "${content.slice(0, 80)}${content.length > 80 ? '...' : ''}" → ${selectedModel}`,
@@ -727,18 +779,41 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens },
+        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, request_id: requestId },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
 
-        if (eventName === 'agent_turn_start') {
+        if (eventName === 'agent_info') {
+          try {
+            const info = JSON.parse(sseEvent.data);
+            const kind: 'cloud' | 'guardian' = info.agent === 'guardian' ? 'guardian' : 'cloud';
+            const infoModel = typeof info.model === 'string' && info.model ? info.model : selectedModel;
+            const infoEngine = typeof info.engine === 'string' && info.engine ? info.engine : kind;
+            routedEngine = infoEngine;
+            routedModel = infoModel;
+            activeAgentKind = kind;
+            setStreamState({
+              agent: kind,
+              activeModel: infoModel,
+              activeEngine: infoEngine,
+              agentReason: typeof info.reason === 'string' ? info.reason : undefined,
+            });
+            useAppStore.getState().addLogEntry({
+              timestamp: Date.now(),
+              level: 'info',
+              category: 'chat',
+              agent: kind,
+              message: `${agentLabel(kind)} handling request (${infoEngine}): ${infoModel}${info.reason ? ` — ${info.reason}` : ''}`,
+            });
+          } catch {}
+        } else if (eventName === 'agent_turn_start') {
           setStreamState({ phase: 'Agent thinking...' });
         } else if (eventName === 'inference_start') {
           setStreamState({ phase: 'Generating...' });
           useAppStore.getState().addLogEntry({
-            timestamp: Date.now(), level: 'info', category: 'chat',
-            message: `Generating with ${selectedModel}...`,
+            timestamp: Date.now(), level: 'info', category: 'chat', agent: activeAgentKind,
+            message: `Generating with ${routedModel || selectedModel}...`,
           });
         } else if (eventName === 'tool_call_start') {
           try {
@@ -756,7 +831,7 @@ export function InputArea() {
             });
             updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
             useAppStore.getState().addLogEntry({
-              timestamp: Date.now(), level: 'info', category: 'tool',
+              timestamp: Date.now(), level: 'info', category: 'tool', agent: activeAgentKind,
               message: `Calling ${data.tool}(${serializeToolCallArguments(data.arguments)})`,
             });
           } catch {}
@@ -787,6 +862,12 @@ export function InputArea() {
             if (data.usage) usage = data.usage;
             if (data.complexity) complexity = data.complexity;
             routedEngine = engineFromCompletionChunk(data) ?? routedEngine;
+            if (typeof data.model === 'string' && data.model) routedModel = data.model;
+            if (data.telemetry?.model) routedModel = data.telemetry.model;
+            if (data.telemetry?.agent === 'cloud' || data.telemetry?.agent === 'guardian') {
+              activeAgentKind = data.telemetry.agent;
+              setStreamState({ agent: data.telemetry.agent });
+            }
             if (delta?.content) {
               if (!ttftMs) ttftMs = Date.now() - startTime;
               accumulatedContent += delta.content;
@@ -810,7 +891,7 @@ export function InputArea() {
     } catch (err: any) {
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
-        if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
+        if (!accumulatedContent) accumulatedContent = '(Gestopt)';
       } else {
         const errMsg = err?.message || String(err);
         accumulatedContent =
@@ -833,9 +914,12 @@ export function InputArea() {
         selectedModel,
         selectedOwner,
       });
+      const actualModel = routedModel || selectedModel;
+      const actualAgent = classifyAgent({ engine: engineLabel, model: actualModel }) ?? undefined;
       const telemetry: MessageTelemetry = {
         engine: engineLabel,
-        model_id: selectedModel,
+        model_id: actualModel,
+        agent: actualAgent,
         total_ms: totalMs,
         ttft_ms: ttftMs,
         tokens_per_sec: usage?.completion_tokens
@@ -875,10 +959,11 @@ export function InputArea() {
       }
       resetStream();
       useAppStore.getState().addLogEntry({
-        timestamp: Date.now(), level: 'info', category: 'chat',
+        timestamp: Date.now(), level: 'info', category: 'chat', agent: activeAgentKind,
         message: `Response: ${accumulatedContent.length} chars`,
       });
       abortRef.current = null;
+      activeRequestIdRef.current = null;
 
       // Research path updates session counters optimistically from the
       // `done` event's usage payload — re-fetching here would overwrite
@@ -1281,18 +1366,22 @@ export function InputArea() {
         {isCurrentChatStreaming ? (
           <button
             onClick={stopStreaming}
-            className="inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
             style={{
-              width: 38,
               height: 38,
-              borderRadius: '50%',
+              padding: '0 14px',
+              borderRadius: 19,
               background: 'var(--color-error)',
               color: 'var(--color-on-accent)',
               border: '1px solid var(--color-error)',
+              fontSize: 11,
+              fontFamily: 'var(--font-hud)',
+              letterSpacing: '0.08em',
             }}
-            title="Stop generating"
+            title="Stop generating (Esc)"
           >
-            <Square size={14} />
+            <Square size={12} fill="currentColor" />
+            STOPPEN
           </button>
         ) : (
           <div className="flex items-center gap-1">

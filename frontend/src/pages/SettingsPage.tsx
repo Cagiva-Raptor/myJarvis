@@ -80,6 +80,10 @@ import {
   setScreenMode,
   stopScreenAgent,
   resetScreenAgent,
+  fetchVoiceIdStatus,
+  enrollVoiceId,
+  forgetVoiceId,
+  type VoiceIdStatus,
   type ScreenAgentStatus,
   isTauri,
   type InferenceSource,
@@ -91,6 +95,7 @@ import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Deskt
 import { HandControlDemo } from '../components/HandControlDemo';
 import { readHand3DCal } from '../lib/hand3d';
 import { useSpeech } from '../hooks/useSpeech';
+import { recordVoiceClip } from '../lib/voice-id';
 import { useTtsStore } from '../lib/tts';
 import { isEmbedOnlyModel } from '../lib/model-capabilities';
 import { LANGUAGES, detectLanguage, type LanguageCode } from '../lib/language';
@@ -733,6 +738,8 @@ type GuardianConfig = {
   model: string;
   auto_allow: string[];
   timeout_seconds: number;
+  chat_routing?: boolean;
+  chat_max_complexity?: number;
 };
 
 const GUARDIAN_AUTO_OPTIONS = ['move', 'scroll', 'screenshot', 'pointer', 'frontmost'] as const;
@@ -780,6 +787,20 @@ function GuardianSettings() {
           style={{ background: cfg.enabled ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: cfg.enabled ? 'var(--color-on-accent)' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
         >
           {cfg.enabled ? 'On' : 'Off'}
+        </button>
+      </SettingRow>
+      <SettingRow
+        label="Guardian first (lokaal)"
+        description="Eenvoudige vragen en tool-acties (mail, agenda, status, lampen) laat Guardian lokaal afhandelen zonder cloud-tokens. Complexe, creatieve, code- of visievragen gaan naar het gekozen cloudmodel."
+      >
+        <button
+          type="button"
+          onClick={() => void save({ chat_routing: !(cfg.chat_routing !== false) })}
+          aria-pressed={cfg.chat_routing !== false}
+          className="px-3 py-1.5 rounded-lg text-xs cursor-pointer"
+          style={{ background: cfg.chat_routing !== false ? 'var(--color-accent)' : 'var(--color-bg-secondary)', color: cfg.chat_routing !== false ? 'var(--color-on-accent)' : 'var(--color-text)', border: '1px solid var(--color-border)' }}
+        >
+          {cfg.chat_routing !== false ? 'On' : 'Off'}
         </button>
       </SettingRow>
       <SettingRow label="Guardian model" description="Ollama model name, for example qwen3-bexpo:latest.">
@@ -841,6 +862,174 @@ function SettingRow({ label, description, descriptionColor, device, children }: 
       </div>
       <div>{children}</div>
     </div>
+  );
+}
+
+const DEFAULT_VOICE_ID_LINES = [
+  'Jarvis, wat is het weer vandaag?',
+  'Jarvis, open mijn e-mail en lees het laatste bericht voor.',
+  'Jarvis, zet een timer voor tien minuten en herinner me eraan te strekken.',
+];
+
+/** Voice ID: record the owner's voice on this Mac and recognise it later. */
+function VoiceIdSection() {
+  const [status, setStatus] = useState<VoiceIdStatus | null>(null);
+  const [clips, setClips] = useState<Array<Blob | null>>([null, null, null]);
+  const [recording, setRecording] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await fetchVoiceIdStatus());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load Voice ID status');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const lines = status?.lines?.length ? status.lines : DEFAULT_VOICE_ID_LINES;
+  const ready = clips.length === lines.length && clips.every(Boolean);
+
+  const record = async (index: number) => {
+    if (recording !== null || busy) return;
+    setRecording(index);
+    setError('');
+    setMessage('');
+    try {
+      const blob = await recordVoiceClip(3);
+      setClips((prev) => prev.map((clip, i) => (i === index ? blob : clip)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Recording failed');
+    } finally {
+      setRecording(null);
+    }
+  };
+
+  const save = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await enrollVoiceId(clips.filter((clip): clip is Blob => Boolean(clip)));
+      setClips([null, null, null]);
+      await load();
+      setMessage('Voiceprint saved. Jarvis now answers the wake phrase only to your voice.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Saving the voiceprint failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forget = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await forgetVoiceId();
+      setClips([null, null, null]);
+      await load();
+      setMessage('Voiceprint deleted. Everyone is heard again.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Deleting the voiceprint failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <SettingRow
+        label="Owner voice"
+        description="Jarvis answers the wake phrase only when you say it. Record the three lines below, about 3 seconds each, on this Mac. The voiceprint stays on this Mac."
+      >
+        <span
+          className="text-xs"
+          style={{ color: status?.enrolled ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}
+        >
+          {status?.enrolled
+            ? status.active
+              ? 'Enrolled'
+              : 'Enrolled (model not ready)'
+            : 'Not enrolled'}
+        </span>
+      </SettingRow>
+      {lines.map((line, index) => (
+        <SettingRow
+          key={index}
+          label={<span className="italic">“{line}”</span>}
+          description={clips[index] ? 'Recorded.' : 'Not recorded yet.'}
+        >
+          <button
+            type="button"
+            onClick={() => void record(index)}
+            disabled={recording !== null || busy}
+            className="text-xs px-3 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+            style={{
+              background: 'var(--color-bg-tertiary)',
+              color: 'var(--color-text)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            {recording === index ? 'Recording…' : clips[index] ? 'Record again' : 'Record 3 s'}
+          </button>
+        </SettingRow>
+      ))}
+      <SettingRow
+        label="Save voiceprint"
+        description={
+          status?.enabled
+            ? 'Voice ID is on for the wake phrase.'
+            : 'Voice ID is off. Set voice_id_enabled = true under [speech] in config.toml and restart Jarvis.'
+        }
+      >
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={!ready || busy}
+            className="text-xs px-3 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+            style={{
+              background: 'var(--color-accent)',
+              color: 'var(--color-on-accent)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            Save
+          </button>
+          {status?.enrolled && (
+            <button
+              type="button"
+              onClick={() => void forget()}
+              disabled={busy}
+              className="text-xs px-3 py-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+              style={{
+                background: 'var(--color-bg-tertiary)',
+                color: 'var(--color-text)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              Forget
+            </button>
+          )}
+        </div>
+      </SettingRow>
+      {(message || error) && (
+        <div
+          className="text-xs px-1"
+          style={{ color: error ? 'var(--color-error)' : 'var(--color-text-tertiary)' }}
+        >
+          {error || message}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -2504,6 +2693,11 @@ export function SettingsPage() {
           {/* Screen control */}
           <Section title="Screen control" device>
             <ScreenControlSection />
+          </Section>
+
+          {/* Voice ID */}
+          <Section title="Voice ID" device>
+            <VoiceIdSection />
           </Section>
 
           {/* Hand control */}

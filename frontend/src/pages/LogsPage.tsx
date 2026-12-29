@@ -1,6 +1,7 @@
 import { useRef, useEffect } from 'react';
 import { Copy, Trash2 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
+import { agentColor, agentLabel, classifyAgent } from '../lib/chat-telemetry';
 
 const LEVEL_COLORS: Record<string, string> = {
   info: 'var(--color-text)',
@@ -8,10 +9,10 @@ const LEVEL_COLORS: Record<string, string> = {
   error: 'var(--color-error)',
 };
 
-function agentColor(text: string): string | null {
+function agentFromText(text: string): 'cloud' | 'guardian' | null {
   const v = text.toLowerCase();
-  if (/\b(cloud|claude|azure|copilot|openai|anthropic)\b/.test(v)) return '#c55a11';
-  if (/\b(local|guardian|ollama|qwen|openjarvis|jarvis)\b/.test(v)) return '#84cc16';
+  if (/(^|[^a-z])(cloud|claude|azure|copilot|openai|anthropic|gpt-)/.test(v)) return 'cloud';
+  if (/(^|[^a-z])(local|guardian|ollama|qwen|openjarvis|jarvis|bonsai)/.test(v)) return 'guardian';
   return null;
 }
 
@@ -45,8 +46,8 @@ export function LogsPage() {
               Logs
             </h1>
             <div className="flex items-center gap-2">
-              <span className="text-[10px] px-2 py-1 rounded border font-mono" style={{ color: '#c55a11', borderColor: '#c55a11' }}>Cloud agent</span>
-              <span className="text-[10px] px-2 py-1 rounded border font-mono" style={{ color: '#84cc16', borderColor: '#84cc16' }}>Guardian agent</span>
+              <span className="text-[10px] px-2 py-1 rounded border font-mono" style={{ color: agentColor('cloud'), borderColor: agentColor('cloud') }}>{agentLabel('cloud')}</span>
+              <span className="text-[10px] px-2 py-1 rounded border font-mono" style={{ color: agentColor('guardian'), borderColor: agentColor('guardian') }}>{agentLabel('guardian')}</span>
               <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
                 {logEntries.length} entries
               </span>
@@ -82,7 +83,8 @@ export function LogsPage() {
             </div>
           ) : (
             logEntries.map((entry, i) => {
-              const lineColor = agentColor(`${entry.category} ${entry.message}`);
+              const lineKind = entry.agent ?? agentFromText(`${entry.category} ${entry.message}`);
+              const lineColor = lineKind ? agentColor(lineKind) : null;
               return (
               <div key={i} className="py-0.5 pl-2 border-l-2" style={{ borderColor: lineColor || 'transparent' }}>
                 <span style={{ color: 'var(--color-text-tertiary)' }}>{formatTime(entry.timestamp)}</span>

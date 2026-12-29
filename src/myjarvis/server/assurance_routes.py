@@ -117,6 +117,8 @@ def _build_monitor(request: Request) -> Any:
         on_wake=_on_wake,
         threshold=threshold,
         device=None if device in (None, -1, "") else int(device),
+        verify_owner=bool(getattr(config.speech, "voice_id_enabled", False)),
+        voice_id_threshold=float(getattr(config.speech, "voice_id_threshold", 0.3)),
     )
 
 

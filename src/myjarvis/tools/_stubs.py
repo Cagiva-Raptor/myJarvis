@@ -269,6 +269,14 @@ class ToolExecutor:
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
+        from myjarvis.agents.cancellation import is_cancelled
+
+        if is_cancelled():
+            return ToolResult(
+                tool_name=tool_call.name,
+                content="Cancelled by user.",
+                success=False,
+            )
         tool = self._tools.get(tool_call.name)
         if tool is None:
             return ToolResult(
@@ -585,6 +593,32 @@ class ToolExecutor:
                         result.metadata["injection_flagged"] = level
             except Exception:
                 logger.debug("Tool-output injection scan failed", exc_info=True)
+
+        # Secret redaction before the result can reach a model or a log:
+        # API keys, tokens, OTP codes and card numbers are hidden.
+        if isinstance(result.content, str) and result.content:
+            try:
+                from myjarvis.security.credential_stripper import redact
+
+                result.content = redact(result.content)
+            except Exception:
+                logger.debug("Tool-output redaction failed", exc_info=True)
+
+        # Action log: record every tool call (redacted) so the user can see
+        # what really ran. Never let logging break the tool loop.
+        try:
+            from myjarvis.security.action_log import log_action
+
+            log_action(
+                tool_call.name,
+                params,
+                result.content,
+                success=bool(result.success),
+                channel=str(self._agent_id or ""),
+                latency_ms=latency * 1000,
+            )
+        except Exception:
+            logger.debug("Action log failed", exc_info=True)
 
         # Emit end event
         if self._bus:

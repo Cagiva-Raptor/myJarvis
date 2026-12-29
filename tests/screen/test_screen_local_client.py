@@ -132,6 +132,11 @@ def test_screen_tools_still_run_for_local_requests(monkeypatch):
         ),
     )
 
+    # A real emergency stop flag on the developer's Mac must not leak into this test.
+    import myjarvis.tools.desktop_safe as desktop_safe_module
+
+    monkeypatch.setattr(desktop_safe_module, "is_stopped", lambda: False)
+
     token = set_local_client(True)
     try:
         opened = DesktopControlTool().execute(action="open", text="Safari")

@@ -33,6 +33,11 @@ DEFAULTS: dict[str, Any] = {
     "model": "qwen3-vl:8b",
     "auto_allow": ["move", "scroll"],
     "timeout_seconds": 20,
+    # Guardian-first chat routing: simple local prompts/tool actions run on the
+    # local Guardian model instead of spending cloud tokens. Complex, creative,
+    # code or vision requests still go to the selected cloud model.
+    "chat_routing": True,
+    "chat_max_complexity": 0.4,
 }
 
 # Never auto-run, whatever the config says.

@@ -638,10 +638,11 @@ class TestChatCompletions:
             )
 
         assert resp.status_code == 200
+        # The stream also carries a named agent_info event; keep only chunks.
         chunks = [
             json.loads(line.removeprefix("data: "))
             for line in resp.text.splitlines()
-            if line.startswith("data: {")
+            if line.startswith("data: {") and '"choices"' in line
         ]
         content = "".join(
             chunk["choices"][0]["delta"].get("content") or "" for chunk in chunks

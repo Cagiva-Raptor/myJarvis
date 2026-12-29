@@ -1703,6 +1703,10 @@ class SpeechConfig:
     # speech-to-text result, so no audio leaves the machine.
     wake_word: str = ""
     wake_word_threshold: int = 700
+    # Voice ID (stemherkenning): antwoord alleen op de stem van de eigenaar.
+    # Leer de stem via POST /v1/voice/me; de voiceprint blijft lokaal.
+    voice_id_enabled: bool = False
+    voice_id_threshold: float = 0.3
 
 
 @dataclass(slots=True)

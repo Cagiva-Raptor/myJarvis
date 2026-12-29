@@ -22,6 +22,21 @@ export interface ChatRequest {
   stream: true;
   temperature?: number;
   max_tokens?: number;
+  /** Client request id used to cancel this prompt server-side. */
+  request_id?: string;
+}
+
+/** Ask the server to stop an in-flight chat request. */
+export async function cancelChatRequest(requestId: string): Promise<void> {
+  try {
+    await fetch(`${getBase()}/v1/chat/cancel`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ request_id: requestId }),
+    });
+  } catch {
+    // Best effort: the local abort still stops the UI side.
+  }
 }
 
 export async function* streamChat(

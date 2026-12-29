@@ -239,6 +239,13 @@ async def screen_instant(req: InstantRequest, request: Request) -> Dict[str, Any
             app=req.app,
         )
         if intent is None:
+            # Time and date are safe to answer anywhere (for example an iPhone
+            # app); system commands stay local to the Mac.
+            from myjarvis.core.instant_commands import run_instant_command
+
+            general = run_instant_command(req.text)
+            if general.get("matched") and general.get("kind") in ("time", "date"):
+                return general
             return {"matched": False, "text": req.text}
         return {
             "matched": True,
@@ -246,9 +253,17 @@ async def screen_instant(req: InstantRequest, request: Request) -> Dict[str, Any
             "text": req.text,
             "error": LOCAL_ONLY_MESSAGE,
         }
-    return _AGENT.run_instant(
+    result = _AGENT.run_instant(
         req.text, confirmed=req.confirmed, mode=req.mode, app=req.app
     )
+    if not result.get("matched"):
+        # General instant commands (time, volume, media, lock) need no model.
+        from myjarvis.core.instant_commands import run_instant_command
+
+        general = run_instant_command(req.text)
+        if general.get("matched"):
+            return general
+    return result
 
 
 @router.get("/notes/{app}")

@@ -280,6 +280,16 @@ class BaseAgent(ABC):
         Publishes INFERENCE_START/END events on the bus when the engine
         does not publish its own (i.e. non-instrumented engines).
         """
+        from myjarvis.agents.cancellation import is_cancelled
+
+        if is_cancelled():
+            return {
+                "content": "",
+                "tool_calls": [],
+                "usage": {},
+                "finish_reason": "cancelled",
+            }
+
         if self._bus and not getattr(self._engine, "_publishes_events", False):
             engine_id = getattr(self._engine, "engine_id", "")
             self._bus.publish(

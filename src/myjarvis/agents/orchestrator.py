@@ -19,6 +19,7 @@ import re
 from typing import Any, Callable, List, Optional
 
 from myjarvis.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from myjarvis.agents.cancellation import is_cancelled
 from myjarvis.core.events import EventBus
 from myjarvis.core.registry import AgentRegistry
 from myjarvis.core.types import Message, Role, ToolCall, ToolResult
@@ -100,6 +101,28 @@ class OrchestratorAgent(ToolUsingAgent):
             return self._run_structured(input, context, **kwargs)
         return self._run_function_calling(input, context, **kwargs)
 
+    def _cancelled_result(
+        self,
+        all_tool_results: list[ToolResult],
+        turns: int,
+        *,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+    ) -> AgentResult:
+        """Stop early when the user cancels the prompt."""
+        self._emit_turn_end(turns=turns, cancelled=True)
+        return AgentResult(
+            content="",
+            tool_results=all_tool_results,
+            turns=turns,
+            metadata={
+                "cancelled": True,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+        )
+
     # ------------------------------------------------------------------
     # Governance hook
     # ------------------------------------------------------------------
@@ -172,11 +195,17 @@ class OrchestratorAgent(ToolUsingAgent):
         for _turn in range(self._max_turns):
             turns += 1
 
+            if is_cancelled():
+                return self._cancelled_result(all_tool_results, turns)
+
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
 
             result = self._generate(messages)
             content = result.get("content", "")
+
+            if is_cancelled():
+                return self._cancelled_result(all_tool_results, turns)
 
             parsed = self._parse_structured_response(content)
 
@@ -213,6 +242,8 @@ class OrchestratorAgent(ToolUsingAgent):
                             ),
                         )
                     )
+                    if is_cancelled():
+                        return self._cancelled_result(all_tool_results, turns)
                     synth = self._generate(messages)
                     final_answer = self._strip_think_tags(
                         synth.get("content", "")
@@ -425,10 +456,19 @@ class OrchestratorAgent(ToolUsingAgent):
         total_prompt_tokens = 0
         total_completion_tokens = 0
         promise_content = ""
-        action_claim_retried = False
+        action_claim_retry_count = 0
+        ACTION_CLAIM_MAX_RETRIES = 2
 
         for _turn in range(self._max_turns):
             turns += 1
+
+            if is_cancelled():
+                return self._cancelled_result(
+                    all_tool_results,
+                    turns,
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                )
 
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
@@ -448,6 +488,14 @@ class OrchestratorAgent(ToolUsingAgent):
             content = result.get("content", "")
             raw_tool_calls = result.get("tool_calls", [])
 
+            if is_cancelled():
+                return self._cancelled_result(
+                    all_tool_results,
+                    turns,
+                    prompt_tokens=total_prompt_tokens,
+                    completion_tokens=total_completion_tokens,
+                )
+
             # Remember the pre-tool promise so we can detect when the model
             # repeats it instead of synthesising a final answer.
             if raw_tool_calls and not promise_content:
@@ -458,15 +506,23 @@ class OrchestratorAgent(ToolUsingAgent):
                 content = self._check_continuation(result, messages)
                 content = self._strip_think_tags(content)
 
-                # If the model claims an action but called no tool, retry once
-                # with an explicit correction. This prevents hallucinated
-                # "done" messages for Home Assistant and other actions.
+                # If the model claims an action but called no tool, retry with
+                # an explicit correction. This prevents hallucinated "done"
+                # messages for Home Assistant and other actions. Retry up to
+                # ACTION_CLAIM_MAX_RETRIES times; after that, do not return
+                # the empty promise to the user.
                 if (
-                    not action_claim_retried
+                    action_claim_retry_count < ACTION_CLAIM_MAX_RETRIES
                     and not all_tool_results
                     and self._looks_like_action_claim(content, input)
                 ):
-                    action_claim_retried = True
+                    action_claim_retry_count += 1
+                    logger.warning(
+                        "Action claim without tool call (retry %d/%d): %s",
+                        action_claim_retry_count,
+                        ACTION_CLAIM_MAX_RETRIES,
+                        (content or "")[:200],
+                    )
                     messages.append(
                         Message(role=Role.ASSISTANT, content=content or promise_content)
                     )
@@ -483,6 +539,25 @@ class OrchestratorAgent(ToolUsingAgent):
                         )
                     )
                     continue
+
+                # After exhausting retries, the model still promises an action
+                # without calling a tool: replace the empty promise with an
+                # honest message so the user is not left waiting.
+                if (
+                    action_claim_retry_count >= ACTION_CLAIM_MAX_RETRIES
+                    and not all_tool_results
+                    and self._looks_like_action_claim(content, input)
+                ):
+                    logger.warning(
+                        "Action claim without tool call after %d retries: %s",
+                        action_claim_retry_count,
+                        (content or "")[:200],
+                    )
+                    content = (
+                        "Ik heb die actie niet uitgevoerd: er is geen tool "
+                        "aangeroepen. Probeer het opnieuw of geef een "
+                        "duidelijkere opdracht."
+                    )
 
                 # Detect a "promise-only" answer: the model repeats its
                 # pre-tool promise (or gives a trivially short one) instead

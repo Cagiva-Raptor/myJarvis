@@ -75,6 +75,46 @@ class DesktopControlTool(BaseTool):
         if not is_local_client():
             return ToolResult(tool_name="desktop_control", content=LOCAL_ONLY_MESSAGE, success=False)
         action = params.get("action")
+
+        # Pilot safety rules: respect the emergency stop, never act in a
+        # banking/payment/password app, and never type into a password field.
+        from myjarvis.screen import pilot_rules
+        from myjarvis.tools.desktop_safe import is_stopped
+
+        if is_stopped():
+            return ToolResult(
+                tool_name="desktop_control",
+                content="Emergency stop is ON. Action refused.",
+                success=False,
+            )
+        _verb = {"double_click": "double", "right_click": "click", "key": "press"}.get(
+            str(action), str(action)
+        )
+        _app = ""
+        _acting = ("type", "press", "click", "double", "drag", "scroll", "move")
+        if _verb in _acting and desktop.is_macos():
+            try:
+                _app = desktop.front_app() or ""
+            except Exception:
+                _app = ""
+        _password = False
+        if _verb == "type" and desktop.is_macos():
+            try:
+                _password = bool(desktop.is_password_field_focused())
+            except Exception:
+                _password = False
+        _decision = pilot_rules.check_command(
+            _verb,
+            {"text": str(params.get("text") or "")},
+            app=_app,
+            password_field=_password,
+            confirmed=True,
+        )
+        if _decision.action == "deny":
+            return ToolResult(
+                tool_name="desktop_control", content=_decision.reason, success=False
+            )
+
         try:
             if action == "screenshot":
                 path = params.get("path") or os.path.join(

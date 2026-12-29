@@ -42,6 +42,8 @@ class WakeWordMonitor:
         clip_seconds: float = 1.6,
         cooldown_seconds: float = 2.5,
         device: Optional[int] = None,
+        verify_owner: bool = False,
+        voice_id_threshold: Optional[float] = None,
     ) -> None:
         self.phrase = (phrase or "").strip()
         self._transcribe = transcribe
@@ -55,6 +57,9 @@ class WakeWordMonitor:
         self._last_wake = 0.0
         self._last_error = ""
         self._hits = 0
+        self._rejected = 0
+        self._verify_owner = bool(verify_owner)
+        self._voice_id_threshold = voice_id_threshold
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -86,6 +91,7 @@ class WakeWordMonitor:
             "running": self.running,
             "phrase": self.phrase,
             "hits": self._hits,
+            "rejected": self._rejected,
             "error": self._last_error,
         }
 
@@ -148,6 +154,24 @@ class WakeWordMonitor:
         words = [w for w in normalize_text(self.phrase).split() if w]
         if not words or not all(w in text.split() for w in words):
             return
+
+        # Voice ID: drop the wake phrase when a stranger says it. A broken or
+        # missing model never makes the listener deaf (is_owner returns True).
+        if self._verify_owner:
+            try:
+                import numpy as np
+
+                from myjarvis.speech import voice_id
+
+                pcm = b"".join(frames)
+                usable = len(pcm) - (len(pcm) % 2)
+                samples = np.frombuffer(pcm[:usable], dtype=np.int16)
+                audio = samples.astype(np.float32) / 32768.0
+                if not voice_id.is_owner(audio, threshold=self._voice_id_threshold):
+                    self._rejected += 1
+                    return
+            except Exception as exc:  # noqa: BLE001 - let the wake phrase through
+                self._last_error = str(exc)
 
         self._last_wake = time.time()
         self._hits += 1

@@ -114,6 +114,44 @@ class ScreenAgent:
             return {"line": parsed.raw, "status": "needs_confirmation", "reason": verdict.reason}, False
         if verdict.action == "deny":
             return {"line": parsed.raw, "status": "denied", "reason": verdict.reason}, False
+        # Pilot safety rules: never act in banking/payment/password apps, never
+        # type into a password field, and ask first before risky clicks.
+        try:
+            from myjarvis.screen import pilot_rules
+
+            app_name = ""
+            if desktop.is_macos():
+                try:
+                    app_name = desktop.front_app() or ""
+                except Exception:
+                    app_name = ""
+            password_field = False
+            if parsed.verb == "type" and desktop.is_macos():
+                try:
+                    password_field = bool(desktop.is_password_field_focused())
+                except Exception:
+                    password_field = False
+            decision = pilot_rules.check_command(
+                parsed.verb,
+                parsed.args,
+                app=app_name,
+                password_field=password_field,
+                confirmed=confirmed,
+            )
+            if decision.action == "deny":
+                return {
+                    "line": parsed.raw,
+                    "status": "denied",
+                    "reason": decision.reason,
+                }, False
+            if decision.action == "confirm":
+                return {
+                    "line": parsed.raw,
+                    "status": "needs_confirmation",
+                    "reason": decision.reason,
+                }, False
+        except Exception:
+            pass
         # Background mode: act in the target app without leaving the mouse
         # where it was. Save the pointer, (optionally) activate the target
         # app, run the command, then restore the pointer.

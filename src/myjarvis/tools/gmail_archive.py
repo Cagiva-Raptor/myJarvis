@@ -25,8 +25,9 @@ class GmailArchiveTool(BaseTool):
                 "Archive/All Mail mailbox, recoverable). Use the 'uid' and the "
                 "account from a digest_collect or knowledge_search result (the "
                 "'uid=' field and the mail's source/account id). Works for every "
-                "connected IMAP account, not just Gmail. Account defaults to "
-                "'gmail_imap'. "
+                "connected IMAP account, not just Gmail (incl. one.com, imap_2, "
+                "...). Account defaults to 'gmail_imap' only when the UID cannot "
+                "be found in the catalogue. "
                 "Om alle mails van een categorie te archiveren (bijv. "
                 "testflight), roep deze tool direct aan met category='...' "
                 "(en optioneel account='...'); de tool haalt de lijst zelf op. "
@@ -79,6 +80,22 @@ class GmailArchiveTool(BaseTool):
         category = str(params.get("category", "")).strip()
         dry_run = bool(params.get("dry_run", False))
 
+        # Resolve a bare UID to its account from the catalogue so a one.com
+        # (or any other IMAP) message is never archived against the wrong
+        # mailbox just because the tool is historically called gmail_archive.
+        if uid and not account:
+            try:
+                from myjarvis import mail_intel
+
+                for candidate, _ in mail_intel.mail_accounts():
+                    if mail_intel.get_item(candidate, uid) is not None:
+                        account = candidate
+                        break
+            except Exception:  # noqa: BLE001 - fall back to legacy default below
+                pass
+        if uid and not account:
+            account = "gmail_imap"
+
         # Each target keeps the UID internally so the action can run, but the
         # output shows type + subject only: the user never sees UIDs.
         targets: List[tuple] = []
@@ -109,7 +126,18 @@ class GmailArchiveTool(BaseTool):
         elif uid:
             if not account:
                 account = "gmail_imap"
-            targets = [(account, uid, "", "")]
+            subject = ""
+            cat = ""
+            try:
+                from myjarvis import mail_intel
+
+                item = mail_intel.get_item(account, uid)
+                if item:
+                    subject = item.get("subject") or ""
+                    cat = item.get("category") or ""
+            except Exception:  # noqa: BLE001 - best effort only
+                pass
+            targets = [(account, uid, subject, cat)]
         else:
             return ToolResult(
                 tool_name="gmail_archive",
@@ -163,6 +191,14 @@ class GmailArchiveTool(BaseTool):
             if ok:
                 ok_count += 1
                 results.append(f"{label}: gearchiveerd")
+                # Keep the catalogue in step so archived mail stops showing
+                # up in mail_list / mailbox_snapshot.
+                try:
+                    from myjarvis import mail_intel
+
+                    mail_intel._mark_state(acc, u, "archived")
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
             else:
                 results.append(f"{label}: mislukt")
 

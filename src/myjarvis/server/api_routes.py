@@ -1680,6 +1680,9 @@ async def start_optimize_run(req: OptimizeRunRequest, request: Request):
 
 def include_all_routes(app) -> None:
     """Include all extended API routers in a FastAPI app."""
+    from myjarvis.server.action_routes import (
+        router as action_router,  # noqa: PLC0415
+    )
     from myjarvis.server.approval_routes import (
         router as approval_router,  # noqa: PLC0415
     )
@@ -1692,14 +1695,23 @@ def include_all_routes(app) -> None:
     from myjarvis.server.hud_native import (
         router as hud_native_router,  # noqa: PLC0415
     )
+    from myjarvis.server.instant_routes import (
+        router as instant_router,  # noqa: PLC0415
+    )
     from myjarvis.server.screen_routes import (
         router as screen_router,  # noqa: PLC0415
+    )
+    from myjarvis.server.voice_id_routes import (
+        router as voice_id_router,  # noqa: PLC0415
     )
 
     app.include_router(approval_router)
     app.include_router(assurance_router)
     app.include_router(hud_native_router)
     app.include_router(screen_router)
+    app.include_router(action_router)
+    app.include_router(instant_router)
+    app.include_router(voice_id_router)
     app.include_router(behavior_analysis_router)
     app.include_router(agents_router)
     app.include_router(memory_router)

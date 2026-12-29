@@ -53,6 +53,8 @@ export interface TokenUsage {
 export interface MessageTelemetry {
   engine?: string;
   model_id?: string;
+  /** Which agent handled the reply: cloud model or local Guardian. */
+  agent?: 'cloud' | 'guardian';
   tokens_per_sec?: number;
   ttft_ms?: number;
   total_ms?: number;
@@ -165,6 +167,12 @@ export interface StreamState {
   elapsedMs: number;
   activeToolCalls: ToolCallInfo[];
   content: string;
+  /** Live route chosen by the server: cloud model or local Guardian. */
+  agent?: 'cloud' | 'guardian' | null;
+  activeModel?: string;
+  activeEngine?: string;
+  agentReason?: string;
+  requestId?: string;
 }
 
 // --- API Types ---
@@ -210,4 +218,6 @@ export interface LogEntry {
   level: 'info' | 'warn' | 'error';
   category: 'server' | 'model' | 'chat' | 'tool';
   message: string;
+  /** Set when the entry belongs to a cloud or Guardian agent action. */
+  agent?: 'cloud' | 'guardian';
 }

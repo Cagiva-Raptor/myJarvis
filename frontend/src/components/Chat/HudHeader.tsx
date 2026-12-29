@@ -5,6 +5,7 @@ import { useAppStore } from '../../lib/store';
 import { downloadSessionExport } from '../../lib/session-export';
 import { BUILD_VERSION } from '../../lib/buildVersion';
 import { HudChip, HudWaveform } from '../HudChrome';
+import { agentColor, agentLabel, classifyAgent } from '../../lib/chat-telemetry';
 
 /**
  * Always-visible top bar, mirroring the iOS app's header: wordmark, live
@@ -50,9 +51,26 @@ export function HudHeader() {
 
   const busy = streamState.isStreaming;
   const online = Boolean(serverInfo);
-  const statusColor = online ? 'var(--color-accent)' : 'var(--color-error)';
-  const statusText = busy ? 'PROCESSING' : online ? 'ONLINE' : 'OFFLINE';
-  const modelLabel = (selectedModel || serverInfo?.model || 'NO MODEL').toUpperCase();
+  const busyKind =
+    streamState.agent ??
+    classifyAgent({ engine: serverInfo?.engine, model: streamState.activeModel || selectedModel });
+  const busyColor = busy && busyKind ? agentColor(busyKind) : null;
+  const statusColor = busyColor ?? (online ? 'var(--color-accent)' : 'var(--color-error)');
+  const statusText = busy
+    ? busyKind === 'guardian'
+      ? 'GUARDIAN ACTIVE'
+      : busyKind === 'cloud'
+        ? 'CLOUD ACTIVE'
+        : 'PROCESSING'
+    : online
+      ? 'ONLINE'
+      : 'OFFLINE';
+  const modelLabel = (
+    (busy ? streamState.activeModel : null) ||
+    selectedModel ||
+    serverInfo?.model ||
+    'NO MODEL'
+  ).toUpperCase();
 
   const handleNewChat = () => {
     if (messages.length > 0) createConversation(selectedModel);
@@ -134,6 +152,16 @@ export function HudHeader() {
         </div>
 
         <div className="ml-auto flex items-center gap-3 shrink-0">
+          {busy && busyKind && (
+            <span
+              className="font-mono text-[9px] px-2 py-0.5 rounded border whitespace-nowrap"
+              style={{ color: agentColor(busyKind), borderColor: agentColor(busyKind) }}
+              title={streamState.agentReason || agentLabel(busyKind)}
+            >
+              {agentLabel(busyKind)}
+              {streamState.activeModel ? ` · ${streamState.activeModel}` : ''}
+            </span>
+          )}
           <HudWaveform active={busy} bars={5} height={16} color={statusColor} />
           <div className="text-right">
             <div

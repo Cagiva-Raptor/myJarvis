@@ -17,6 +17,11 @@ import { SpeakMessageButton } from './SpeakMessageButton';
 import { TranslateMessageButton } from './TranslateMessageButton';
 import type { ChatMessage } from '../../types';
 import { splitReasoning, stripThinkTags } from '../../lib/message-text';
+import {
+  agentColor as agentColorFor,
+  agentLabel as agentLabelFor,
+  classifyAgent,
+} from '../../lib/chat-telemetry';
 import { ReasoningBox } from './ReasoningBox';
 import { useAppStore } from '../../lib/store';
 import { HudFrame, HudWaveform } from '../HudChrome';
@@ -111,19 +116,12 @@ export function MessageBubble({ message, isLive = false }: Props) {
   const split = useMemo(() => splitReasoning(message.content), [message.content]);
   const cleanContent = split.answer;
   const reasoningText = showReasoning ? split.reasoning : '';
-  const engine = message.telemetry?.engine?.toLowerCase() || '';
-  const isCloud = engine.includes('cloud') || engine.includes('azure') || engine.includes('copilot') || engine.includes('claude') || engine.includes('openai');
-  const isLocal = engine.includes('ollama') || engine.includes('local') || engine.includes('guardian') || engine.includes('jarvis') || engine.includes('openjarvis');
-  const agentColor = isCloud
-    ? '#c55a11'
-    : isLocal
-      ? '#84cc16'
-      : 'var(--color-text-tertiary)';
-  const agentLabel = isCloud
-    ? 'Cloud agent'
-    : isLocal
-      ? 'Guardian agent'
-      : 'Agent';
+  const engine = message.telemetry?.engine || '';
+  const agentKind =
+    message.telemetry?.agent ??
+    classifyAgent({ engine, model: message.telemetry?.model_id });
+  const agentColor = agentKind ? agentColorFor(agentKind) : 'var(--color-text-tertiary)';
+  const agentLabel = agentKind ? agentLabelFor(agentKind) : 'Agent';
 
   // Build a ref→source lookup once per render. Memoized so the rehype plugin
   // identity stays stable until the source list actually changes.

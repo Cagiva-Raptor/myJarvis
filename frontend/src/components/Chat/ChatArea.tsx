@@ -538,7 +538,14 @@ export function ChatArea() {
               if (last?.role === 'assistant' && last.isResearch) return null;
               return (
                 <div className="flex justify-start mb-4">
-                  <JarvisProcessingPanel phase={streamState.phase} />
+                  <JarvisProcessingPanel
+                    phase={streamState.phase}
+                    agent={streamState.agent}
+                    model={streamState.activeModel}
+                    reason={streamState.agentReason}
+                    reasoning={splitReasoning(streamState.content).reasoning}
+                    onStop={() => window.dispatchEvent(new Event('myjarvis-stop-stream'))}
+                  />
                 </div>
               );
             })()}
