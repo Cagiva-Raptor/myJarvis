@@ -44,6 +44,8 @@ dependencies = [
     "tomli>=2.0; python_version < '3.11'",
     "tomlkit>=0.12",
     "websockets>=15.0.1",
+    # YouTube search, video info and subtitles for the youtube_* tools.
+    "yt-dlp>=2026.8.19",
 ]
 
 [project.optional-dependencies]

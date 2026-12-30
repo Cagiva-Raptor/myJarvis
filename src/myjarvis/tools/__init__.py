@@ -83,6 +83,13 @@ except ImportError:
     pass
 
 try:
+    import myjarvis.tools.youtube_tool  # noqa: F401
+    import myjarvis.tools.github_tool  # noqa: F401
+    import myjarvis.tools.web_read  # noqa: F401
+except ImportError:
+    pass
+
+try:
     import myjarvis.tools.docker_shell_exec  # noqa: F401
     import myjarvis.tools.shell_exec  # noqa: F401
 except ImportError:

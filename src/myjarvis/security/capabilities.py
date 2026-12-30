@@ -252,6 +252,8 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "git_diff": [Capability.FILE_READ],
     "git_log": [Capability.FILE_READ],
     "git_status": [Capability.FILE_READ],
+    "github_read": [Capability.NETWORK_FETCH],
+    "github_search": [Capability.NETWORK_FETCH],
     "gmail_delete": [Capability.NETWORK_FETCH],
     "gmail_mark_read": [Capability.NETWORK_FETCH],
     "http_request": [Capability.NETWORK_FETCH],
@@ -288,7 +290,10 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "text_to_speech": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
     "think": [],
     "user_profile_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
+    "web_read": [Capability.NETWORK_FETCH],
     "web_search": [Capability.NETWORK_FETCH],
+    "youtube_read": [Capability.NETWORK_FETCH],
+    "youtube_search": [Capability.NETWORK_FETCH],
 }
 
 _SAFE_BUILTIN_PROVENANCE = {

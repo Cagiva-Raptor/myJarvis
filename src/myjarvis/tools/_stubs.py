@@ -184,6 +184,11 @@ class BaseTool(ABC):
 _EXTERNAL_TOOLS = frozenset(
     {
         "web_search",
+        "web_read",
+        "youtube_search",
+        "youtube_read",
+        "github_search",
+        "github_read",
         "http_request",
         "browser_navigate",
         "browser_screenshot",
